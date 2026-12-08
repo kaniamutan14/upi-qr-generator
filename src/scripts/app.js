@@ -148,6 +148,11 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   };
 
+  /** Format itemized rows with 1-based sequential serial numbers for Ledger & CSV display. */
+  const formatItemsSummary = (items) => {
+    return items.map((i, idx) => `${idx + 1}. ${i.qty}x ${i.name} (@₹${i.price})`).join('; ');
+  };
+
   const safeAmount = (value, fallback = 0) => {
     const amount = Number(value);
     return Number.isFinite(amount) && amount >= 0 && amount <= 500000 ? amount : fallback;
@@ -1188,12 +1193,16 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!itemRowsContainer) return;
     itemRowsContainer.innerHTML = '';
 
-    itemizedRows.forEach(row => {
+    itemizedRows.forEach((row, idx) => {
+      const serialNo = idx + 1;
       const rowDiv = document.createElement('div');
       rowDiv.className = 'item-row';
       rowDiv.id = `item_row_${row.id}`;
       rowDiv.innerHTML = `
-        <input type="text" class="item-name-input" name="item_name_${row.id}" aria-label="Item name" placeholder="Item Name (e.g. Latte)" value="${escapeHTML(row.name)}" enterkeyhint="next" autocomplete="off">
+        <div class="item-name-group">
+          <span class="item-sn-badge" title="Item #${serialNo}" aria-label="Item serial number ${serialNo}">${serialNo}</span>
+          <input type="text" class="item-name-input" name="item_name_${row.id}" aria-label="Item ${serialNo} name" placeholder="Item Name (e.g. Latte)" value="${escapeHTML(row.name)}" enterkeyhint="next" autocomplete="off">
+        </div>
         <div class="item-qty-wrapper" data-label="Qty">
           <input type="text" inputmode="decimal" class="item-qty-input" name="item_qty_${row.id}" aria-label="Item quantity" value="${safeAmount(row.qty, 1)}" placeholder="1" enterkeyhint="next" autocomplete="off">
         </div>
@@ -1738,7 +1747,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let itemsBlock = '';
     if (items && items.length > 0) {
       const itemLines = items
-        .map(i => `• ${i.qty}x ${i.name} (@ ₹${formatInr(i.price)}) = ₹${formatInr(roundToTwo(i.qty * i.price))}`)
+        .map((i, idx) => `${idx + 1}. ${i.qty}x ${i.name} (@ ₹${formatInr(i.price)}) = ₹${formatInr(roundToTwo(i.qty * i.price))}`)
         .join('\n');
       const adjustmentLines = hasAdjustments
         ? `\n• Subtotal: ₹${formatInr(baseAmount || 0)}` +
@@ -1880,7 +1889,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const dt = new Date(item.timestamp);
       const timeFormatted = dt.toLocaleDateString('en-IN') + ' ' + dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
       const baseSummary = item.items && item.items.length > 0
-        ? item.items.map(i => `${i.qty}x ${i.name} (@₹${i.price})`).join('; ')
+        ? formatItemsSummary(item.items)
         : 'Standard lump sum transaction';
       const adjustmentTags = [];
       if ((item.deliveryFee || 0) > 0) adjustmentTags.push(`Delivery ₹${formatInr(item.deliveryFee)}`);
@@ -2115,7 +2124,7 @@ document.addEventListener('DOMContentLoaded', () => {
         csvCell(entry.upiId),
         csvCell(entry.customerName || ''),
         csvCell(entry.note),
-        csvCell(entry.items?.length ? entry.items.map(i => `${i.qty}x ${i.name} (@₹${i.price})`).join('; ') : 'Lump Sum'),
+        csvCell(entry.items?.length ? formatItemsSummary(entry.items) : 'Lump Sum'),
         safeAmount(entry.baseAmount, safeAmount(entry.amount)),
         safeAmount(entry.deliveryFee, 0),
         safeAmount(entry.roundUpDelta, 0),
