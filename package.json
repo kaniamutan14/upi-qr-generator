@@ -1,7 +1,10 @@
 {
   "name": "payqr-studio",
   "type": "module",
-  "version": "2.0.0",
+  "version": "2.1.0",
+  "engines": {
+    "node": ">=22.23.4"
+  },
   "scripts": {
     "dev": "astro dev",
     "start": "astro dev",
@@ -10,11 +13,10 @@
     "astro": "astro"
   },
   "dependencies": {
-    "astro": "^7.3.3",
+    "astro": "^7.4.14",
     "qr-code-styling": "^1.9.2"
   },
   "devDependencies": {
-    "@vite-pwa/astro": "^1.2.0",
-    "workbox-window": "^7.4.1"
+    "@vite-pwa/astro": "^2.0.5"
   }
 }

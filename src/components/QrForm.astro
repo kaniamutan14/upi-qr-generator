@@ -44,6 +44,24 @@ import AccountBanner from './AccountBanner.astro';
     >
   </div>
 
+  <!-- Customer Name Input (Internal Reference Only) -->
+  <div class="input-group input-group--autocomplete" id="customerNameGroup">
+    <label class="input-label" for="customerNameInput">
+      <span>Customer Name <span class="label-optional">(optional, only for your ledger)</span></span>
+    </label>
+    <input
+      type="text"
+      class="input-field"
+      id="customerNameInput"
+      placeholder="e.g. Rahul Sharma"
+      enterkeyhint="next"
+      autocomplete="off"
+    >
+    <div id="customerAutocompleteMenu" class="autocomplete-menu autocomplete-menu--input hidden">
+      <div id="customerAutocompleteList" class="autocomplete-list"></div>
+    </div>
+  </div>
+
   <!-- ===== EXPANDABLE ITEMIZED BILL SECTION ===== -->
   <div class="itemized-toggle-wrapper">
     <button type="button" id="toggleItemizedBtn" class="btn-toggle-itemized">
@@ -77,13 +95,65 @@ import AccountBanner from './AccountBanner.astro';
       <button type="button" id="clearItemsBtn" class="btn-clear-rows">Clear Items</button>
     </div>
     <div class="itemized-summary-box">
-      <span>Computed Grand Total:</span>
+      <span>Items Subtotal:</span>
       <strong id="computedTotalText">₹0</strong>
     </div>
   </div>
 
+  <!-- ===== BILL ADJUSTMENTS (DELIVERY FEE & ROUND UP) ===== -->
+  <div class="bill-adjustments-card" id="billAdjustmentsCard">
+    <div class="adjustment-row">
+      <label class="switch-label" for="toggleDeliveryFee">
+        <input type="checkbox" id="toggleDeliveryFee" class="switch-input">
+        <span class="switch-slider"></span>
+        <span class="switch-text">🚚 Add Delivery Fee</span>
+      </label>
+      <div id="deliveryFeeInputWrapper" class="delivery-fee-input-wrap hidden">
+        <span class="delivery-prefix">₹</span>
+        <input
+          type="text"
+          id="deliveryFeeInput"
+          class="input-field delivery-fee-input"
+          placeholder="0"
+          inputmode="decimal"
+          enterkeyhint="done"
+          autocomplete="off"
+          aria-label="Delivery Fee Amount"
+        >
+      </div>
+    </div>
+
+    <div class="adjustment-row">
+      <label class="switch-label" for="toggleRoundUp">
+        <input type="checkbox" id="toggleRoundUp" class="switch-input">
+        <span class="switch-slider"></span>
+        <span class="switch-text">🪙 Round Up to Next ₹1</span>
+      </label>
+      <span id="roundUpDeltaBadge" class="roundup-delta-badge hidden">+₹0.00</span>
+    </div>
+
+    <div id="billBreakdownPreview" class="bill-breakdown-preview hidden">
+      <div class="breakdown-line">
+        <span>Subtotal</span>
+        <span id="breakdownSubtotalText">₹0</span>
+      </div>
+      <div class="breakdown-line hidden" id="breakdownDeliveryRow">
+        <span>Delivery Fee</span>
+        <span id="breakdownDeliveryText">+₹0</span>
+      </div>
+      <div class="breakdown-line hidden" id="breakdownRoundUpRow">
+        <span>Round Up</span>
+        <span id="breakdownRoundUpText">+₹0.00</span>
+      </div>
+      <div class="breakdown-line breakdown-total">
+        <span>Payable Total</span>
+        <strong id="breakdownTotalText">₹0</strong>
+      </div>
+    </div>
+  </div>
+
   <!-- Hidden checkbox preserving state saving compatibility -->
-  <input type="checkbox" id="saveProfileCheck" checked style="display: none;">
+  <input type="checkbox" id="saveProfileCheck" aria-label="Auto-save active profile" checked style="display: none;">
 
   <!-- Generate Button -->
   <button type="submit" class="btn-generate" id="generateBtn">
