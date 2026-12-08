@@ -7,7 +7,7 @@ A state-of-the-art, 100% client-side **Progressive Web App (PWA) and Merchant St
 ## 🌟 Key Features
 
 - **🎨 Multi-Profile Merchant Studio & Custom Branding:** Create and switch between multiple business or checkout profiles. Customize each profile with curated theme color swatches (UPI Green, PhonePe Purple, GPay Blue, Luxury Gold, Elegant Slate, or custom hex) and upload central brand logos with automatic HTML5 Canvas compression and embedding.
-- **📝 Expandable Itemized Billing & Smart Autocomplete:** Generate itemized bill breakdown tables on the fly with automatic grand total calculation and amount locking. Features a responsive card grid layout for mobile screens and an intelligent autocomplete catalog memory bank that stores and recalls frequently billed items.
+- **📝 Expandable Itemized Billing, Serial Numbers & Smart Autocomplete:** Generate itemized bill breakdown tables on the fly with sequential 1-based item serial numbers (`#1`, `#2`, ...) that renumber dynamically on edits, automatic grand total calculation, and amount locking. Features a responsive card grid layout for mobile screens and an intelligent autocomplete catalog memory bank that stores and recalls frequently billed items.
 - **🚚 Toggleable Delivery Fee & Round Up:** Add a manual delivery fee and/or toggle **Round Up to Next ₹1** across both lump-sum and itemized bills, with live payable previews and itemized WhatsApp receipts.
 - **👤 Internal Customer Name & Recall:** Optionally record a customer name strictly for your private Ledger, search filtering, Reopen & Duplicate, CSV export, and per-profile customer autocomplete—never exposed on the customer-facing QR, placard, or WhatsApp message.
 - **📊 Invoice Analytics Ledger & Quick Reissue:** Maintains a capped, quota-optimized local transaction ledger with real-time cumulative daily and all-time revenue metrics, search, sort, quick filters, and one-tap **Reopen & Duplicate**.
@@ -24,9 +24,9 @@ A state-of-the-art, 100% client-side **Progressive Web App (PWA) and Merchant St
 | :---: | :---: | :---: |
 | ![Dark Mode Breakdown](docs/screenshots/01-mobile-dark-breakdown.png) | ![Generated QR Placard](docs/screenshots/02-mobile-qr-placard.png) | ![Customer Autocomplete](docs/screenshots/07-mobile-customer-autocomplete.png) |
 
-| Light Mode XL + Itemized Bill | Sticky-Header Ledger Scroll | Ledger Customer Search |
-| :---: | :---: | :---: |
-| ![Light Mode XL Itemized](docs/screenshots/04-mobile-light-xl.png) | ![Ledger Scrolled View](docs/screenshots/06-mobile-ledger-scrolled.png) | ![Ledger Customer Search](docs/screenshots/08-mobile-ledger-customer-search.png) |
+| Light Mode XL + Itemized Bill | Numbered Itemized Breakdown | Sticky-Header Ledger Scroll | Ledger Customer Search |
+| :---: | :---: | :---: | :---: |
+| ![Light Mode XL Itemized](docs/screenshots/04-mobile-light-xl.png) | ![Item Serial Numbers](docs/screenshots/09-mobile-item-serial-numbers.png) | ![Ledger Scrolled View](docs/screenshots/06-mobile-ledger-scrolled.png) | ![Ledger Customer Search](docs/screenshots/08-mobile-ledger-customer-search.png) |
 
 ---
 
