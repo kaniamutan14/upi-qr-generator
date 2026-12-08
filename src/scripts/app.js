@@ -18,6 +18,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const upiInput = document.getElementById('upiInput');
   const amountInput = document.getElementById('amountInput');
   const noteInput = document.getElementById('noteInput');
+  const customerNameInput = document.getElementById('customerNameInput');
+  const customerAutocompleteMenu = document.getElementById('customerAutocompleteMenu');
+  const customerAutocompleteList = document.getElementById('customerAutocompleteList');
   const generateBtn = document.getElementById('generateBtn');
   const generateBtnText = document.getElementById('generateBtnText');
   const qrForm = document.getElementById('qrForm');
@@ -36,10 +39,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const saveProfileCheck = document.getElementById('saveProfileCheck');
 
   // ---- DOM References: Top Navigation & Switcher ----
-  const activeProfileBtn = document.getElementById('activeProfileBtn');
-  const activeProfileLabel = document.getElementById('activeProfileLabel');
   const btnOpenLedger = document.getElementById('btnOpenLedger');
-  const btnOpenProfileManager = document.getElementById('btnOpenProfileManager');
   const btnOpenBackup = document.getElementById('btnOpenBackup');
 
   // ---- DOM References: Itemized Billing & Autocomplete ----
@@ -53,6 +53,20 @@ document.addEventListener('DOMContentLoaded', () => {
   const amountLockHint = document.getElementById('amountLockHint');
   const autocompleteMenu = document.getElementById('autocompleteMenu');
   const autocompleteList = document.getElementById('autocompleteList');
+
+  // ---- DOM References: Bill Adjustments (Delivery Fee & Round Up) ----
+  const toggleDeliveryFee = document.getElementById('toggleDeliveryFee');
+  const deliveryFeeInputWrapper = document.getElementById('deliveryFeeInputWrapper');
+  const deliveryFeeInput = document.getElementById('deliveryFeeInput');
+  const toggleRoundUp = document.getElementById('toggleRoundUp');
+  const roundUpDeltaBadge = document.getElementById('roundUpDeltaBadge');
+  const billBreakdownPreview = document.getElementById('billBreakdownPreview');
+  const breakdownSubtotalText = document.getElementById('breakdownSubtotalText');
+  const breakdownDeliveryRow = document.getElementById('breakdownDeliveryRow');
+  const breakdownDeliveryText = document.getElementById('breakdownDeliveryText');
+  const breakdownRoundUpRow = document.getElementById('breakdownRoundUpRow');
+  const breakdownRoundUpText = document.getElementById('breakdownRoundUpText');
+  const breakdownTotalText = document.getElementById('breakdownTotalText');
 
   // ---- DOM References: Modals & Dialogs ----
   const onboardingModal = document.getElementById('onboardingModal');
@@ -123,6 +137,17 @@ document.addEventListener('DOMContentLoaded', () => {
     return value.slice(0, maxLength);
   };
 
+  const roundToTwo = (value) => Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
+
+  const formatInr = (value) => {
+    const num = roundToTwo(value);
+    const hasFraction = Math.round(num * 100) % 100 !== 0;
+    return num.toLocaleString('en-IN', {
+      minimumFractionDigits: hasFraction ? 2 : 0,
+      maximumFractionDigits: 2
+    });
+  };
+
   const safeAmount = (value, fallback = 0) => {
     const amount = Number(value);
     return Number.isFinite(amount) && amount >= 0 && amount <= 500000 ? amount : fallback;
@@ -130,6 +155,22 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const safeThemeColor = (value) => /^#[0-9a-f]{6}$/i.test(value || '') ? value : '#00B86B';
   const safeLogoDataUri = (value) => /^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(value || '') ? value : null;
+
+  const normalizeCustomerMap = (rawCustomers) => {
+    const customers = {};
+    if (rawCustomers && typeof rawCustomers === 'object' && !Array.isArray(rawCustomers)) {
+      Object.entries(rawCustomers).slice(0, 500).forEach(([rawCust, rawMeta]) => {
+        const custName = safeText(rawCust, '', 120).trim();
+        if (custName) {
+          customers[custName] = {
+            count: Math.max(1, Math.floor(safeAmount(rawMeta?.count, 1))),
+            lastUsed: Number.isFinite(Number(rawMeta?.lastUsed)) ? Number(rawMeta.lastUsed) : 0
+          };
+        }
+      });
+    }
+    return customers;
+  };
 
   const normalizePlatformState = (rawState) => {
     const rawProfiles = Array.isArray(rawState?.profiles) ? rawState.profiles : [];
@@ -162,6 +203,7 @@ document.addEventListener('DOMContentLoaded', () => {
         upiId,
         themeColor: safeThemeColor(rawProfile.themeColor),
         logoDataUri: safeLogoDataUri(rawProfile.logoDataUri),
+        customers: normalizeCustomerMap(rawProfile.customers),
         catalog
       };
     }).filter(Boolean);
@@ -180,7 +222,12 @@ document.addEventListener('DOMContentLoaded', () => {
         profileName: safeText(entry?.profileName, 'Store Checkout', 120),
         payeeName: safeText(entry?.payeeName, '', 120),
         upiId: safeText(entry?.upiId, '', 160),
+        baseAmount: safeAmount(entry?.baseAmount, safeAmount(entry?.amount)),
+        deliveryFee: safeAmount(entry?.deliveryFee, 0),
+        roundUpEnabled: Boolean(entry?.roundUpEnabled || safeAmount(entry?.roundUpDelta, 0) > 0),
+        roundUpDelta: safeAmount(entry?.roundUpDelta, 0),
         amount: safeAmount(entry?.amount),
+        customerName: safeText(entry?.customerName, '', 120).trim(),
         note: safeText(entry?.note, '', 500),
         items
       };
@@ -278,7 +325,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 upiId: oldProf.upiId,
                 themeColor: '#00B86B',
                 logoDataUri: null,
-                catalog: {}
+                catalog: {},
+        customers: {}
               }];
               savePlatformState();
               localStorage.removeItem(LEGACY_KEY);
@@ -310,7 +358,6 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!prof) return;
 
     platformState.activeProfileId = prof.id;
-    if (activeProfileLabel) activeProfileLabel.textContent = prof.label || 'Store Checkout';
     if (nameInput) nameInput.value = prof.name || '';
     if (upiInput) upiInput.value = prof.upiId || '';
     if (saveProfileCheck) saveProfileCheck.checked = true;
@@ -404,6 +451,14 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   };
 
+  const closeOtherModals = (keepId) => {
+    document.querySelectorAll('.modal-backdrop').forEach(modal => {
+      if (modal.id !== keepId && !modal.classList.contains('hidden')) {
+        modal.classList.add('hidden');
+      }
+    });
+  };
+
   const handleHashRouting = () => {
     const hash = window.location.hash;
     if (!hash || hash === '#' || hash === '#/') {
@@ -414,24 +469,46 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (hash === '#/profiles' || hash === '#/catalog') {
+      closeOtherModals('profileManagerModal');
       const modal = document.getElementById('profileManagerModal');
       if (modal) {
+        const activeProf = getActiveProfile();
+        renderProfilesList();
+        loadProfileIntoEditor(activeProf);
+        renderCatalogList(activeProf);
         const isCatalog = (hash === '#/catalog');
-        const targetTabBtn = modal.querySelector(`[data-tab="${isCatalog ? 'tabCatalog' : 'tabProfiles'}"]`);
-        if (targetTabBtn && !targetTabBtn.classList.contains('active')) {
-          targetTabBtn.click();
+        modal.querySelectorAll('.tab-btn').forEach(tb => tb.classList.remove('active', 'hidden'));
+        modal.querySelectorAll('.tab-content').forEach(tc => tc.classList.add('hidden'));
+        const profBtn = modal.querySelector('[data-tab="tabProfiles"]');
+        const catBtn = modal.querySelector('[data-tab="tabCatalog"]');
+        const profTab = document.getElementById('tabProfiles');
+        const catTab = document.getElementById('tabCatalog');
+        if (isCatalog) {
+          if (profBtn) profBtn.classList.add('hidden');
+          if (catBtn) catBtn.classList.add('active');
+          if (catTab) catTab.classList.remove('hidden');
+        } else {
+          if (catBtn) catBtn.classList.add('hidden');
+          if (profBtn) profBtn.classList.add('active');
+          if (profTab) profTab.classList.remove('hidden');
         }
         if (modal.classList.contains('hidden')) {
           openModal(modal, true);
         }
       }
     } else if (hash === '#/ledger') {
+      closeOtherModals('ledgerModal');
       const modal = document.getElementById('ledgerModal');
-      if (modal && modal.classList.contains('hidden')) openModal(modal, true);
+      if (modal) {
+        renderLedger();
+        if (modal.classList.contains('hidden')) openModal(modal, true);
+      }
     } else if (hash === '#/backup') {
+      closeOtherModals('backupModal');
       const modal = document.getElementById('backupModal');
       if (modal && modal.classList.contains('hidden')) openModal(modal, true);
     } else if (hash === '#/onboarding') {
+      closeOtherModals('onboardingModal');
       const modal = document.getElementById('onboardingModal');
       if (modal && modal.classList.contains('hidden')) openModal(modal, true);
     }
@@ -534,7 +611,8 @@ document.addEventListener('DOMContentLoaded', () => {
         upiId: upi,
         themeColor: chosenColor,
         logoDataUri: logoData,
-        catalog: {}
+        catalog: {},
+        customers: {}
       };
 
       platformState.profiles.push(newProf);
@@ -565,7 +643,15 @@ document.addEventListener('DOMContentLoaded', () => {
           <span class="pli-upi">${escapeHTML(prof.name)} (${escapeHTML(prof.upiId)})</span>
         </div>
       `;
-      li.addEventListener('click', () => loadProfileIntoEditor(prof));
+      li.addEventListener('click', () => {
+        const changed = platformState.activeProfileId !== prof.id;
+        platformState.activeProfileId = prof.id;
+        savePlatformState();
+        applyActiveProfileToUI();
+        renderProfilesList();
+        loadProfileIntoEditor(prof);
+        if (changed) showToast(`✓ Switched active profile to ${prof.label || 'profile'}`);
+      });
       profilesList.appendChild(li);
     });
   };
@@ -690,7 +776,8 @@ document.addEventListener('DOMContentLoaded', () => {
           upiId: upi,
           themeColor: color,
           logoDataUri: logoData,
-          catalog: {}
+          catalog: {},
+        customers: {}
         };
         platformState.profiles.push(newProf);
         platformState.activeProfileId = newId;
@@ -739,7 +826,7 @@ document.addEventListener('DOMContentLoaded', () => {
         <span class="cat-item-name">${escapeHTML(key)}</span>
         <div style="display:flex; gap:8px; align-items:center;">
           <button type="button" class="btn-add-to-bill" title="Add directly to current itemized bill">➕ Add</button>
-          <input type="text" inputmode="decimal" class="cat-price-edit" value="${safeAmount(itemData.price)}" placeholder="0" autocomplete="off">
+          <input type="text" inputmode="decimal" class="cat-price-edit" name="cat_price_${escapeHTML(key)}" aria-label="Default price for ${escapeHTML(key)}" value="${safeAmount(itemData.price)}" placeholder="0" autocomplete="off">
           <button type="button" class="btn-delete-small">🗑️</button>
         </div>
       `;
@@ -805,21 +892,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // Header navigation bindings
-  if (activeProfileBtn) {
-    activeProfileBtn.addEventListener('click', () => {
-      renderProfilesList();
-      loadProfileIntoEditor(getActiveProfile());
-      openModal(profileManagerModal);
-    });
-  }
-  if (btnOpenProfileManager) {
-    btnOpenProfileManager.addEventListener('click', () => {
-      renderProfilesList();
-      loadProfileIntoEditor(getActiveProfile());
-      openModal(profileManagerModal);
-    });
-  }
+  // Account banner navigation bindings
 
   const activeAccountCard = document.getElementById('activeAccountCard');
   if (activeAccountCard) {
@@ -874,6 +947,94 @@ document.addEventListener('DOMContentLoaded', () => {
   // Expandable Itemized Billing & Smart Autocomplete
   // ============================================
 
+  const getBillCalculation = () => {
+    const hasMeaningfulItems = itemizedRows.some(r => r.name.trim() || r.price > 0);
+    const isItemizedActive = Boolean(itemizedSection && !itemizedSection.classList.contains('hidden') && hasMeaningfulItems);
+
+    const itemsSubtotal = roundToTwo(itemizedRows.reduce((sum, row) => {
+      return sum + roundToTwo((row.qty || 0) * (row.price || 0));
+    }, 0));
+
+    const baseSubtotal = isItemizedActive
+      ? itemsSubtotal
+      : roundToTwo(parseFloat(amountInput ? amountInput.value.trim() : '') || 0);
+
+    const deliveryEnabled = Boolean(toggleDeliveryFee && toggleDeliveryFee.checked);
+    const rawDeliveryFee = deliveryEnabled && deliveryFeeInput
+      ? roundToTwo(parseFloat(deliveryFeeInput.value.trim()) || 0)
+      : 0;
+    const roundUpEnabled = Boolean(toggleRoundUp && toggleRoundUp.checked);
+
+    if (baseSubtotal <= 0) {
+      return {
+        isItemizedActive,
+        baseSubtotal: 0,
+        deliveryEnabled,
+        rawDeliveryFee,
+        deliveryFee: 0,
+        preRoundTotal: 0,
+        roundUpEnabled,
+        roundUpDelta: 0,
+        finalTotal: 0
+      };
+    }
+
+    const deliveryFee = rawDeliveryFee > 0 ? rawDeliveryFee : 0;
+    const preRoundTotal = roundToTwo(baseSubtotal + deliveryFee);
+    const preRoundPaise = Math.round(preRoundTotal * 100);
+    const finalTotal = (roundUpEnabled && preRoundPaise > 0)
+      ? Math.ceil(preRoundPaise / 100)
+      : preRoundTotal;
+    const roundUpDelta = roundToTwo(finalTotal - preRoundTotal);
+
+    return {
+      isItemizedActive,
+      baseSubtotal,
+      deliveryEnabled,
+      rawDeliveryFee,
+      deliveryFee,
+      preRoundTotal,
+      roundUpEnabled,
+      roundUpDelta,
+      finalTotal
+    };
+  };
+
+  const updateBillSummaryUI = () => {
+    const calc = getBillCalculation();
+
+    if (deliveryFeeInputWrapper) {
+      deliveryFeeInputWrapper.classList.toggle('hidden', !calc.deliveryEnabled);
+    }
+
+    if (roundUpDeltaBadge) {
+      if (calc.roundUpEnabled && calc.baseSubtotal > 0 && calc.roundUpDelta > 0) {
+        roundUpDeltaBadge.textContent = `+₹${calc.roundUpDelta.toFixed(2)}`;
+        roundUpDeltaBadge.classList.remove('hidden');
+      } else {
+        roundUpDeltaBadge.classList.add('hidden');
+      }
+    }
+
+    const showBreakdown = calc.baseSubtotal > 0 && (calc.deliveryFee > 0 || calc.roundUpDelta > 0);
+    if (billBreakdownPreview) {
+      billBreakdownPreview.classList.toggle('hidden', !showBreakdown);
+    }
+
+    if (showBreakdown) {
+      if (breakdownSubtotalText) breakdownSubtotalText.textContent = `₹${formatInr(calc.baseSubtotal)}`;
+      if (breakdownDeliveryRow && breakdownDeliveryText) {
+        breakdownDeliveryRow.classList.toggle('hidden', calc.deliveryFee <= 0);
+        breakdownDeliveryText.textContent = `+₹${formatInr(calc.deliveryFee)}`;
+      }
+      if (breakdownRoundUpRow && breakdownRoundUpText) {
+        breakdownRoundUpRow.classList.toggle('hidden', calc.roundUpDelta <= 0);
+        breakdownRoundUpText.textContent = `+₹${calc.roundUpDelta.toFixed(2)}`;
+      }
+      if (breakdownTotalText) breakdownTotalText.textContent = `₹${formatInr(calc.finalTotal)}`;
+    }
+  };
+
   const updateItemizedTotals = () => {
     let grandTotal = 0;
     itemizedRows.forEach(row => {
@@ -882,13 +1043,13 @@ document.addEventListener('DOMContentLoaded', () => {
       grandTotal += rowTot;
       const rowEl = document.getElementById(`item_row_${row.id}`);
       if (rowEl) {
-        rowEl.querySelector('.item-row-total').textContent = `₹${rowTot.toLocaleString('en-IN')}`;
+        rowEl.querySelector('.item-row-total').textContent = `₹${formatInr(rowTot)}`;
       }
     });
     grandTotal = Math.round(grandTotal * 100) / 100;
 
     if (computedTotalText) {
-      computedTotalText.textContent = `₹${grandTotal.toLocaleString('en-IN')}`;
+      computedTotalText.textContent = `₹${formatInr(grandTotal)}`;
     }
 
     // Check if there are meaningful itemized entries
@@ -901,6 +1062,74 @@ document.addEventListener('DOMContentLoaded', () => {
       amountInput.readOnly = false;
       if (amountLockHint) amountLockHint.classList.add('hidden');
     }
+    updateBillSummaryUI();
+  };
+
+  const closeCustomerAutocomplete = () => {
+    if (customerAutocompleteMenu) customerAutocompleteMenu.classList.add('hidden');
+  };
+
+  const getCustomerSuggestions = (prof) => {
+    const map = new Map();
+    if (prof && prof.customers && typeof prof.customers === 'object') {
+      Object.entries(prof.customers).forEach(([custName, meta]) => {
+        const clean = custName.trim();
+        if (clean) {
+          map.set(clean.toLowerCase(), {
+            name: clean,
+            count: Math.max(1, Number(meta?.count || 1)),
+            lastUsed: Number(meta?.lastUsed || 0)
+          });
+        }
+      });
+    }
+    (platformState.ledger || []).forEach(entry => {
+      if (prof && entry.profileId && entry.profileId !== prof.id) return;
+      const clean = (entry.customerName || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, { name: clean, count: 1, lastUsed: Number(entry.timestamp || 0) });
+      } else if (Number(entry.timestamp || 0) > existing.lastUsed) {
+        existing.lastUsed = Number(entry.timestamp || 0);
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => (b.lastUsed - a.lastUsed) || (b.count - a.count));
+  };
+
+  const showCustomerAutocomplete = (query = '') => {
+    if (!customerAutocompleteMenu || !customerAutocompleteList) return;
+    const prof = getActiveProfile();
+    const q = query.toLowerCase().trim();
+    const candidates = getCustomerSuggestions(prof);
+    const matches = q
+      ? candidates.filter(c => c.name.toLowerCase().includes(q)).slice(0, 8)
+      : candidates.slice(0, 5);
+
+    if (matches.length === 0) {
+      closeCustomerAutocomplete();
+      return;
+    }
+
+    customerAutocompleteList.innerHTML = '';
+    matches.forEach(entry => {
+      const div = document.createElement('div');
+      div.className = 'autocomplete-item';
+      const countLabel = entry.count === 1 ? '1 bill' : `${entry.count} bills`;
+      div.innerHTML = `
+        <span>👤 ${escapeHTML(entry.name)}</span>
+        <span class="autocomplete-price-tag">${escapeHTML(countLabel)}</span>
+      `;
+      div.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (customerNameInput) customerNameInput.value = entry.name;
+        closeCustomerAutocomplete();
+      });
+      customerAutocompleteList.appendChild(div);
+    });
+
+    customerAutocompleteMenu.classList.remove('hidden');
   };
 
   const closeAutocompletePopup = () => {
@@ -964,12 +1193,12 @@ document.addEventListener('DOMContentLoaded', () => {
       rowDiv.className = 'item-row';
       rowDiv.id = `item_row_${row.id}`;
       rowDiv.innerHTML = `
-        <input type="text" class="item-name-input" placeholder="Item Name (e.g. Latte)" value="${escapeHTML(row.name)}" enterkeyhint="next" autocomplete="off">
+        <input type="text" class="item-name-input" name="item_name_${row.id}" aria-label="Item name" placeholder="Item Name (e.g. Latte)" value="${escapeHTML(row.name)}" enterkeyhint="next" autocomplete="off">
         <div class="item-qty-wrapper" data-label="Qty">
-          <input type="text" inputmode="decimal" class="item-qty-input" value="${safeAmount(row.qty, 1)}" placeholder="1" enterkeyhint="next" autocomplete="off">
+          <input type="text" inputmode="decimal" class="item-qty-input" name="item_qty_${row.id}" aria-label="Item quantity" value="${safeAmount(row.qty, 1)}" placeholder="1" enterkeyhint="next" autocomplete="off">
         </div>
         <div class="item-price-wrapper" data-label="Price (₹)">
-          <input type="text" inputmode="decimal" class="item-price-input" placeholder="0" value="${safeAmount(row.price) || ''}" enterkeyhint="next" autocomplete="off">
+          <input type="text" inputmode="decimal" class="item-price-input" name="item_price_${row.id}" aria-label="Item price" placeholder="0" value="${safeAmount(row.price) || ''}" enterkeyhint="next" autocomplete="off">
         </div>
         <span class="item-row-total">₹0</span>
         <button type="button" class="btn-del-row" title="Delete Row">×</button>
@@ -1080,6 +1309,9 @@ document.addEventListener('DOMContentLoaded', () => {
     if (autocompleteMenu && !e.target.closest('.autocomplete-menu') && !e.target.closest('.item-name-input')) {
       closeAutocompletePopup();
     }
+    if (customerAutocompleteMenu && !e.target.closest('#customerNameGroup')) {
+      closeCustomerAutocomplete();
+    }
   });
 
   // ============================================
@@ -1127,6 +1359,12 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
 
+    const calc = getBillCalculation();
+    if (calc.deliveryEnabled && (calc.rawDeliveryFee > 500000 || calc.finalTotal > 500000)) {
+      showError('amountGroup', 'amountError', 'Total payable amount (including delivery & round up) cannot exceed ₹5,00,000');
+      isValid = false;
+    }
+
     return isValid;
   };
 
@@ -1141,7 +1379,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const activeProf = getActiveProfile() || { themeColor: '#00B86B', label: 'Main' };
     const name = nameInput.value.trim();
     const upiId = upiInput.value.trim().toLowerCase();
-    const amount = amountInput.value.trim();
+    const calc = getBillCalculation();
+    const amount = calc.finalTotal > 0 ? String(calc.finalTotal) : '';
     const note = noteInput.value.trim();
 
     // Check itemized breakdown state
@@ -1154,14 +1393,25 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Build UPI URL
     let upiUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(name)}&cu=INR`;
-    if (amount && parseFloat(amount) > 0) {
-      upiUrl += `&am=${parseFloat(amount).toFixed(2)}`;
+    if (calc.finalTotal > 0) {
+      upiUrl += `&am=${calc.finalTotal.toFixed(2)}`;
     }
     if (note) {
       upiUrl += `&tn=${encodeURIComponent(note)}`;
     }
 
-    currentData = { name, upiId, amount, note, upiUrl, items: activeItems };
+    currentData = {
+      name,
+      upiId,
+      baseAmount: calc.baseSubtotal,
+      deliveryFee: calc.deliveryFee,
+      roundUpEnabled: calc.roundUpEnabled,
+      roundUpDelta: calc.roundUpDelta,
+      amount,
+      note,
+      upiUrl,
+      items: activeItems
+    };
 
     generateBtn.classList.add('loading');
     generateBtnText.textContent = 'Generating Placard...';
@@ -1208,7 +1458,7 @@ document.addEventListener('DOMContentLoaded', () => {
     qrUpiLabel.textContent = upiId;
 
     if (amount && parseFloat(amount) > 0) {
-      qrCardAmount.textContent = `Amount: ₹${Number(amount).toLocaleString('en-IN')}`;
+      qrCardAmount.textContent = `Amount: ₹${formatInr(amount)}`;
       qrCardAmount.classList.remove('any-amount');
     } else {
       qrCardAmount.textContent = 'Amount: Any Amount';
@@ -1223,7 +1473,7 @@ document.addEventListener('DOMContentLoaded', () => {
       qrCardNote.style.display = 'none';
     }
 
-    qrAmountText.textContent = amount ? `₹${Number(amount).toLocaleString('en-IN')}` : 'Any Amount';
+    qrAmountText.textContent = amount ? `₹${formatInr(amount)}` : 'Any Amount';
     qrPayeeText.textContent = `Pay to ${name}`;
 
     setTimeout(() => {
@@ -1263,6 +1513,22 @@ document.addEventListener('DOMContentLoaded', () => {
       if (idx !== -1) platformState.profiles[idx].catalog = activeProf.catalog;
     }
 
+    const customerName = customerNameInput ? customerNameInput.value.trim() : '';
+    if (activeProf && customerName) {
+      if (!activeProf.customers || typeof activeProf.customers !== 'object') activeProf.customers = {};
+      const existingCustKey = Object.keys(activeProf.customers).find(k => k.toLowerCase() === customerName.toLowerCase());
+      const storeKey = existingCustKey || customerName;
+      const prevMeta = activeProf.customers[storeKey] || { count: 0, lastUsed: 0 };
+      if (existingCustKey || Object.keys(activeProf.customers).length < 500) {
+        activeProf.customers[storeKey] = {
+          count: Math.max(0, Number(prevMeta.count || 0)) + 1,
+          lastUsed: Date.now()
+        };
+      }
+      const idx = platformState.profiles.findIndex(p => p.id === activeProf.id);
+      if (idx !== -1) platformState.profiles[idx].customers = activeProf.customers;
+    }
+
     // 3. Log transaction to Recent Invoices Ledger
     const invoiceLog = {
       id: 'inv_' + Date.now(),
@@ -1271,7 +1537,12 @@ document.addEventListener('DOMContentLoaded', () => {
       profileName: activeProf.label || 'Store Checkout',
       payeeName: name,
       upiId: upiId,
-      amount: amount ? parseFloat(amount) : 0,
+      baseAmount: calc.baseSubtotal,
+      deliveryFee: calc.deliveryFee,
+      roundUpEnabled: calc.roundUpEnabled,
+      roundUpDelta: calc.roundUpDelta,
+      amount: calc.finalTotal > 0 ? calc.finalTotal : 0,
+      customerName: customerName,
       note: note,
       items: JSON.parse(JSON.stringify(activeItems))
     };
@@ -1330,7 +1601,7 @@ document.addEventListener('DOMContentLoaded', () => {
     ctx.fillText(upiId, totalWidth / 2, 62);
 
     const amountStr = currentData.amount && parseFloat(currentData.amount) > 0 
-      ? `Amount: ₹${Number(currentData.amount).toLocaleString('en-IN')}` 
+      ? `Amount: ₹${formatInr(currentData.amount)}` 
       : 'Amount: Any Amount';
     ctx.fillStyle = currentData.amount ? '#00965e' : '#4a4a5a';
     ctx.font = currentData.amount ? '700 17px Inter, system-ui, -apple-system, sans-serif' : '600 15px Inter, system-ui, -apple-system, sans-serif';
@@ -1455,16 +1726,32 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!currentQR) return;
     navigator.vibrate?.(30);
 
-    const { name, upiId, amount, note, items } = currentData;
-    const amountText = amount ? `₹${Number(amount).toLocaleString('en-IN')}` : 'any amount';
+    const { name, upiId, baseAmount, deliveryFee, roundUpDelta, amount, note, items } = currentData;
+    const amountText = amount ? `₹${formatInr(amount)}` : 'any amount';
     const noteText = note ? `\n📝 *Note:* ${note.trim()}` : '';
 
-    // Build itemized breakdown receipt if items exist
+    const hasDelivery = Number(deliveryFee || 0) > 0;
+    const hasRoundUp = Number(roundUpDelta || 0) > 0;
+    const hasAdjustments = hasDelivery || hasRoundUp;
+
+    // Build itemized or adjusted bill summary
     let itemsBlock = '';
     if (items && items.length > 0) {
-      itemsBlock = `\n\n📋 *Itemized Bill Summary:*\n` +
-        items.map(i => `• ${i.qty}x ${i.name} (@ ₹${i.price}) = ₹${i.qty * i.price}`).join('\n') +
-        `\n-----------------------------\n*Grand Total: ₹${Number(amount || 0).toLocaleString('en-IN')}*`;
+      const itemLines = items
+        .map(i => `• ${i.qty}x ${i.name} (@ ₹${formatInr(i.price)}) = ₹${formatInr(roundToTwo(i.qty * i.price))}`)
+        .join('\n');
+      const adjustmentLines = hasAdjustments
+        ? `\n• Subtotal: ₹${formatInr(baseAmount || 0)}` +
+          (hasDelivery ? `\n• 🚚 Delivery Fee: ₹${formatInr(deliveryFee)}` : '') +
+          (hasRoundUp ? `\n• 🪙 Round Up: +₹${Number(roundUpDelta).toFixed(2)}` : '')
+        : '';
+      itemsBlock = `\n\n📋 *Itemized Bill Summary:*\n${itemLines}${adjustmentLines}` +
+        `\n-----------------------------\n*Grand Total: ₹${formatInr(amount || 0)}*`;
+    } else if (hasAdjustments) {
+      itemsBlock = `\n\n📋 *Bill Summary:*\n• Bill Amount: ₹${formatInr(baseAmount || 0)}` +
+        (hasDelivery ? `\n• 🚚 Delivery Fee: ₹${formatInr(deliveryFee)}` : '') +
+        (hasRoundUp ? `\n• 🪙 Round Up: +₹${Number(roundUpDelta).toFixed(2)}` : '') +
+        `\n-----------------------------\n*Grand Total: ₹${formatInr(amount || 0)}*`;
     }
 
     const shouldIncludeInstructions = toggleWaInstructions ? toggleWaInstructions.checked : (localStorage.getItem('upi_wa_include_instructions') !== 'false');
@@ -1545,8 +1832,8 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     });
 
-    if (dailyRevenueText) dailyRevenueText.textContent = `₹${todayVol.toLocaleString('en-IN')}`;
-    if (allTimeRevenueText) allTimeRevenueText.textContent = `₹${allTimeVol.toLocaleString('en-IN')}`;
+    if (dailyRevenueText) dailyRevenueText.textContent = `₹${formatInr(todayVol)}`;
+    if (allTimeRevenueText) allTimeRevenueText.textContent = `₹${formatInr(allTimeVol)}`;
     if (totalBillsCount) totalBillsCount.textContent = (platformState.ledger || []).length.toString();
 
     // Apply Quick Pill Filters
@@ -1568,8 +1855,9 @@ document.addEventListener('DOMContentLoaded', () => {
         const matchNote = (l.note || '').toLowerCase().includes(filterText);
         const matchProf = (l.profileName || '').toLowerCase().includes(filterText);
         const matchAmt = (l.amount || '').toString().includes(filterText);
+        const matchCustomer = (l.customerName || '').toLowerCase().includes(filterText);
         const matchItems = (l.items || []).some(i => (i.name || '').toLowerCase().includes(filterText));
-        return matchNote || matchProf || matchAmt || matchItems;
+        return matchNote || matchProf || matchAmt || matchCustomer || matchItems;
       });
     }
 
@@ -1591,10 +1879,19 @@ document.addEventListener('DOMContentLoaded', () => {
     logs.forEach(item => {
       const dt = new Date(item.timestamp);
       const timeFormatted = dt.toLocaleDateString('en-IN') + ' ' + dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-      const itemsSummary = item.items && item.items.length > 0
+      const baseSummary = item.items && item.items.length > 0
         ? item.items.map(i => `${i.qty}x ${i.name} (@₹${i.price})`).join('; ')
         : 'Standard lump sum transaction';
+      const adjustmentTags = [];
+      if ((item.deliveryFee || 0) > 0) adjustmentTags.push(`Delivery ₹${formatInr(item.deliveryFee)}`);
+      if ((item.roundUpDelta || 0) > 0) adjustmentTags.push(`Round Up +₹${Number(item.roundUpDelta).toFixed(2)}`);
+      const itemsSummary = adjustmentTags.length > 0
+        ? `${baseSummary} • ${adjustmentTags.join(' • ')}`
+        : baseSummary;
 
+      const customerBadgeHtml = item.customerName
+        ? `<span class="ledger-customer-badge">👤 ${escapeHTML(item.customerName)}</span>`
+        : '';
       const li = document.createElement('li');
       li.className = 'ledger-item';
       li.innerHTML = `
@@ -1604,10 +1901,11 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
         <div class="ledger-body">
           <div class="lb-details">
+            ${customerBadgeHtml}
             <p class="lb-note">${escapeHTML(item.note || 'No transaction note')}</p>
             <p class="lb-items">${escapeHTML(itemsSummary)}</p>
           </div>
-          <div class="lb-amount">₹${Number(item.amount || 0).toLocaleString('en-IN')}</div>
+          <div class="lb-amount">₹${formatInr(item.amount || 0)}</div>
         </div>
         <div class="ledger-actions">
           <button type="button" class="btn-ledger-action btn-dup">🔄 Reopen & Duplicate</button>
@@ -1626,8 +1924,23 @@ document.addEventListener('DOMContentLoaded', () => {
           }
         }
 
-        amountInput.value = item.amount || '';
+        const restoredBase = item.baseAmount ?? item.amount ?? '';
+        amountInput.value = restoredBase || '';
         noteInput.value = item.note || '';
+        if (customerNameInput) customerNameInput.value = item.customerName || '';
+
+        const restoredDelivery = Number(item.deliveryFee || 0);
+        if (toggleDeliveryFee) {
+          toggleDeliveryFee.checked = restoredDelivery > 0;
+          localStorage.setItem('payqr_delivery_enabled', toggleDeliveryFee.checked.toString());
+        }
+        if (deliveryFeeInput) {
+          deliveryFeeInput.value = restoredDelivery > 0 ? String(restoredDelivery) : '';
+        }
+        if (toggleRoundUp) {
+          toggleRoundUp.checked = Boolean(item.roundUpEnabled || (item.roundUpDelta || 0) > 0);
+          localStorage.setItem('payqr_round_up_enabled', toggleRoundUp.checked.toString());
+        }
 
         // Check if invoice had itemized entries
         if (item.items && item.items.length > 0) {
@@ -1644,11 +1957,14 @@ document.addEventListener('DOMContentLoaded', () => {
           renderItemRows();
         } else {
           itemizedSection.classList.add('hidden');
+          if (toggleItemizedBtn) toggleItemizedBtn.classList.remove('active');
+          if (toggleItemizedIcon) toggleItemizedIcon.textContent = '+';
           itemizedRows = [];
           renderItemRows();
           amountInput.readOnly = false;
           if (amountLockHint) amountLockHint.classList.add('hidden');
         }
+        updateBillSummaryUI();
 
         closeModal(ledgerModal);
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1790,15 +2106,19 @@ document.addEventListener('DOMContentLoaded', () => {
         return `"${text.replace(/"/g, '""')}"`;
       };
 
-      const headers = ['Invoice ID', 'Date & Time', 'Profile Name', 'Payee Name', 'UPI ID', 'Note', 'Itemized Summary', 'Grand Total (INR)'];
+      const headers = ['Invoice ID', 'Date & Time', 'Profile Name', 'Payee Name', 'UPI ID', 'Customer Name', 'Note', 'Itemized Summary', 'Base Amount (INR)', 'Delivery Fee (INR)', 'Round Up (INR)', 'Grand Total (INR)'];
       const rows = logs.map(entry => [
         csvCell(entry.id),
         csvCell(new Date(entry.timestamp).toLocaleString('en-IN')),
         csvCell(entry.profileName),
         csvCell(entry.payeeName),
         csvCell(entry.upiId),
+        csvCell(entry.customerName || ''),
         csvCell(entry.note),
         csvCell(entry.items?.length ? entry.items.map(i => `${i.qty}x ${i.name} (@₹${i.price})`).join('; ') : 'Lump Sum'),
+        safeAmount(entry.baseAmount, safeAmount(entry.amount)),
+        safeAmount(entry.deliveryFee, 0),
+        safeAmount(entry.roundUpDelta, 0),
         safeAmount(entry.amount)
       ]);
 
@@ -1835,7 +2155,49 @@ document.addEventListener('DOMContentLoaded', () => {
     upiInput.value = upiInput.value.toLowerCase();
     upiInput.setSelectionRange(pos, pos);
   });
-  amountInput.addEventListener('input', () => clearError('amountGroup'));
+  amountInput.addEventListener('input', () => {
+    clearError('amountGroup');
+    updateBillSummaryUI();
+  });
+
+  // ---- Bill Adjustments (Delivery Fee & Round Up) Listeners ----
+  const DELIVERY_ENABLED_KEY = 'payqr_delivery_enabled';
+  const ROUND_UP_ENABLED_KEY = 'payqr_round_up_enabled';
+
+  if (toggleDeliveryFee) {
+    toggleDeliveryFee.checked = localStorage.getItem(DELIVERY_ENABLED_KEY) === 'true';
+    toggleDeliveryFee.addEventListener('change', (e) => {
+      localStorage.setItem(DELIVERY_ENABLED_KEY, e.target.checked.toString());
+      clearError('amountGroup');
+      updateBillSummaryUI();
+      if (e.target.checked && deliveryFeeInput) {
+        setTimeout(() => deliveryFeeInput.focus(), 10);
+      }
+      if (navigator.vibrate) navigator.vibrate(5);
+    });
+  }
+
+  if (deliveryFeeInput) {
+    deliveryFeeInput.addEventListener('input', () => {
+      clearError('amountGroup');
+      updateBillSummaryUI();
+    });
+    deliveryFeeInput.addEventListener('focus', function() {
+      setTimeout(() => { this.select(); }, 10);
+    });
+  }
+
+  if (toggleRoundUp) {
+    toggleRoundUp.checked = localStorage.getItem(ROUND_UP_ENABLED_KEY) === 'true';
+    toggleRoundUp.addEventListener('change', (e) => {
+      localStorage.setItem(ROUND_UP_ENABLED_KEY, e.target.checked.toString());
+      clearError('amountGroup');
+      updateBillSummaryUI();
+      if (navigator.vibrate) navigator.vibrate(5);
+    });
+  }
+
+  updateBillSummaryUI();
   amountInput.addEventListener('focus', function() {
     setTimeout(() => { this.select(); }, 10);
   });
@@ -1856,6 +2218,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const pos = Math.max(0, el.selectionStart - 1);
         el.value = val;
         try { el.setSelectionRange(pos, pos); } catch (err) {}
+        if (el === amountInput || el === deliveryFeeInput) updateBillSummaryUI();
       }
     } else if (mode === 'numeric') {
       let val = el.value.replace(/[^0-9]/g, '');
@@ -1863,11 +2226,24 @@ document.addEventListener('DOMContentLoaded', () => {
         const pos = Math.max(0, el.selectionStart - 1);
         el.value = val;
         try { el.setSelectionRange(pos, pos); } catch (err) {}
+        if (el === amountInput || el === deliveryFeeInput) updateBillSummaryUI();
       }
     }
   });
 
-  [nameInput, upiInput, amountInput, noteInput].forEach(input => {
+  if (customerNameInput) {
+    customerNameInput.addEventListener('input', () => showCustomerAutocomplete(customerNameInput.value));
+    customerNameInput.addEventListener('focus', () => showCustomerAutocomplete(customerNameInput.value));
+    customerNameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeCustomerAutocomplete();
+      } else if (e.key === 'Enter' && !e.shiftKey) {
+        closeCustomerAutocomplete();
+      }
+    });
+  }
+
+  [nameInput, upiInput, amountInput, noteInput, customerNameInput, deliveryFeeInput].forEach(input => {
     if (!input) return;
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey) {

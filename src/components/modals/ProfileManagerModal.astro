@@ -96,8 +96,8 @@
 
       <!-- Add item manual form -->
       <form id="addItemForm" class="add-item-form">
-        <input type="text" id="catNewName" class="input-field" placeholder="Item Name (e.g. Cold Coffee)" required>
-        <input type="text" inputmode="decimal" id="catNewPrice" class="input-field input-cat-price" placeholder="Price ₹" required autocomplete="off">
+        <input type="text" id="catNewName" name="catNewName" class="input-field" placeholder="Item Name (e.g. Cold Coffee)" aria-label="New catalog item name" required>
+        <input type="text" id="catNewPrice" name="catNewPrice" inputmode="decimal" class="input-field input-cat-price" placeholder="Price ₹" aria-label="New catalog item price" required autocomplete="off">
         <button type="submit" class="btn-small-accent">+ Add Item</button>
       </form>
 

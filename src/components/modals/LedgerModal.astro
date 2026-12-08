@@ -4,11 +4,12 @@
 
 <div id="ledgerModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
   <div class="modal-card modal-large modal-ledger-card">
+    <div class="modal-top modal-ledger-sticky-top">
+      <h2>📜 Recent Invoices & Bill Ledger</h2>
+      <button type="button" class="btn-close-modal" aria-label="Close modal">✕</button>
+    </div>
+
     <div class="modal-header-fixed">
-      <div class="modal-top">
-        <h2>📜 Recent Invoices & Bill Ledger</h2>
-        <button type="button" class="btn-close-modal" aria-label="Close modal">✕</button>
-      </div>
       
       <!-- Compact Analytics Bar -->
       <div class="revenue-analytics-bar compact-analytics">
@@ -29,7 +30,7 @@
       <!-- Search, Sort & Quick Filters Toolbar -->
       <div class="ledger-controls-area">
         <div class="ledger-filter-bar">
-          <input type="text" id="ledgerSearchInput" class="input-field" placeholder="🔍 Filter bills by note, amount, or item name..." inputmode="search" enterkeyhint="search">
+          <input type="text" id="ledgerSearchInput" name="ledgerSearch" class="input-field" placeholder="🔍 Filter bills by customer, note, amount, or item name..." aria-label="Filter bills by customer, note, amount, or item name" inputmode="search" enterkeyhint="search">
           <select id="ledgerSortSelect" class="input-field sort-select" aria-label="Sort ledger">
             <option value="newest">Newest First</option>
             <option value="oldest">Oldest First</option>

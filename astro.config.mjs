@@ -1,5 +1,5 @@
 import { defineConfig } from 'astro/config';
-import AstroPWA from '@vite-pwa/astro';
+import { AstroPWAIntegration as AstroPWA } from '@vite-pwa/astro';
 
 export default defineConfig({
   output: 'static',
@@ -32,7 +32,7 @@ export default defineConfig({
           }
         ]
       },
-      workbox: {
+      generateSW: {
         globPatterns: ['**/*.{js,css,html,png,svg,ico,json}']
       }
     })
