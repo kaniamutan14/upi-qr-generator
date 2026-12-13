@@ -2,54 +2,127 @@
 // Modal 3: Recent Invoices Ledger
 ---
 
-<div id="ledgerModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+<div id="ledgerModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ledgerModalTitle">
   <div class="modal-card modal-large modal-ledger-card">
     <div class="modal-top modal-ledger-sticky-top">
-      <h2>📜 Recent Invoices & Bill Ledger</h2>
+      <h2 id="ledgerModalTitle">📜 Recent Invoices & Bill Ledger</h2>
       <button type="button" class="btn-close-modal" aria-label="Close modal">✕</button>
     </div>
 
     <div class="modal-header-fixed">
-      
-      <!-- Compact Analytics Bar -->
+
+      <!-- Today-Only Analytics Bar -->
       <div class="revenue-analytics-bar compact-analytics">
         <div class="metric-card">
-          <span class="metric-label">Today's Volume</span>
+          <span class="metric-label" id="dailyRevenueLabel">Today's Volume</span>
           <strong class="metric-value" id="dailyRevenueText">₹0</strong>
         </div>
         <div class="metric-card">
-          <span class="metric-label">All-Time Invoiced</span>
-          <strong class="metric-value" id="allTimeRevenueText">₹0</strong>
-        </div>
-        <div class="metric-card">
-          <span class="metric-label">Total Bills</span>
-          <strong class="metric-value" id="totalBillsCount">0</strong>
+          <span class="metric-label" id="dailyBillsLabel">Today's Bills</span>
+          <strong class="metric-value" id="dailyBillsCount">0</strong>
         </div>
       </div>
 
-      <!-- Search, Sort & Quick Filters Toolbar -->
+      <!-- Search, Sort, Total Mode & Quick Filters Toolbar -->
       <div class="ledger-controls-area">
-        <div class="ledger-filter-bar">
-          <input type="text" id="ledgerSearchInput" name="ledgerSearch" class="input-field" placeholder="🔍 Filter bills by customer, note, amount, or item name..." aria-label="Filter bills by customer, note, amount, or item name" inputmode="search" enterkeyhint="search">
+        <div class="ledger-search-row">
+          <select id="ledgerSearchField" class="input-field ledger-field-select" aria-label="Search field">
+            <option value="all">All Fields</option>
+            <option value="customer">Customer Name</option>
+            <option value="item">Item Name</option>
+            <option value="invoice">Invoice #</option>
+            <option value="note">Note / Amount</option>
+          </select>
+          <div class="ledger-search-wrap">
+            <input
+              type="text"
+              id="ledgerSearchInput"
+              name="ledgerSearch"
+              class="input-field"
+              placeholder="🔍 Search #INV, name, item, ₹..."
+              aria-label="Search bills"
+              inputmode="search"
+              enterkeyhint="search"
+            >
+            <button type="button" id="btnClearLedgerSearch" class="btn-clear-search hidden" aria-label="Clear search">✕</button>
+          </div>
+        </div>
+
+        <div class="ledger-sort-row">
           <select id="ledgerSortSelect" class="input-field sort-select" aria-label="Sort ledger">
             <option value="newest">Newest First</option>
             <option value="oldest">Oldest First</option>
             <option value="amount-desc">Amount: High ➔ Low</option>
             <option value="amount-asc">Amount: Low ➔ High</option>
+            <option value="paid-first">Status: Paid First</option>
+            <option value="pending-first">Status: Pending First</option>
+          </select>
+          <select id="ledgerTotalModeSelect" class="input-field total-mode-select" aria-label="Totals calculation mode">
+            <option value="non-void">Total: Non-Void</option>
+            <option value="paid">Total: Paid Only</option>
           </select>
         </div>
-        <div class="ledger-quick-filters">
-          <button type="button" class="filter-pill active" data-filter="all">All</button>
-          <button type="button" class="filter-pill" data-filter="today">Today</button>
-          <button type="button" class="filter-pill" data-filter="month">This Month</button>
-          <button type="button" class="filter-pill" data-filter="high-value">&gt; ₹500</button>
-          <button type="button" id="btnClearAllLedger" class="btn-delete-small ml-auto">🗑️ Clear History</button>
+
+        <div class="ledger-quick-filters" aria-label="Date period filters">
+          <button type="button" class="filter-pill active" data-period="all">All Dates</button>
+          <button type="button" class="filter-pill" data-period="today">Today</button>
+          <button type="button" class="filter-pill" data-period="week">This Week</button>
+          <button type="button" class="filter-pill" data-period="month">This Month</button>
+          <button type="button" class="filter-pill" data-period="range">Date Range</button>
+        </div>
+
+        <div class="ledger-quick-filters" aria-label="Status, amount and store filters">
+          <button type="button" class="filter-pill active" data-status="all">All Status</button>
+          <button type="button" class="filter-pill" data-status="pending">Pending</button>
+          <button type="button" class="filter-pill" data-status="paid">Paid</button>
+          <button type="button" class="filter-pill" data-status="void">Void</button>
+          <button type="button" id="btnLedgerAmountFilter" class="filter-pill">₹ Custom</button>
+          <button type="button" id="btnLedgerScopeToggle" class="filter-pill filter-pill--scope" title="Toggle between all store profiles and current active store">All Stores</button>
+        </div>
+
+        <!-- Custom Date Range Picker (shown when Date Range filter is active) -->
+        <div id="ledgerDateRangeBar" class="ledger-date-range-bar hidden">
+          <label class="ledger-date-field">
+            <span>From</span>
+            <input type="date" id="ledgerDateFrom" class="input-field ledger-date-input" aria-label="From date">
+          </label>
+          <label class="ledger-date-field">
+            <span>To</span>
+            <input type="date" id="ledgerDateTo" class="input-field ledger-date-input" aria-label="To date">
+          </label>
+        </div>
+
+        <!-- Custom ₹ Amount Range Filter (shown when ₹ Custom filter is active) -->
+        <div id="ledgerAmountRangeBar" class="ledger-date-range-bar hidden">
+          <label class="ledger-date-field">
+            <span>Min Amount (₹)</span>
+            <input type="text" id="ledgerMinAmount" class="input-field ledger-date-input" placeholder="e.g. 500" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="Minimum bill amount in rupees">
+          </label>
+          <label class="ledger-date-field">
+            <span>Max Amount (₹)</span>
+            <input type="text" id="ledgerMaxAmount" class="input-field ledger-date-input" placeholder="Optional" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="Maximum bill amount in rupees">
+          </label>
+        </div>
+
+        <!-- Summary Strip + Export / Clear Actions -->
+        <div class="ledger-toolbar-footer">
+          <div class="ledger-status-strip">
+            <span id="ledgerFilteredSummary" class="ledger-filtered-summary hidden"></span>
+            <span id="ledgerQuotaNotice" class="ledger-quota-notice hidden"></span>
+          </div>
+          <div class="ledger-toolbar-actions">
+            <button type="button" id="btnLedgerExportCsv" class="btn-ledger-export">📈 Export CSV</button>
+            <button type="button" id="btnClearAllLedger" class="btn-delete-small">🗑️ Clear History</button>
+          </div>
         </div>
       </div>
     </div>
 
     <div class="ledger-list-wrapper">
-      <div id="ledgerEmptyState" class="empty-state-msg">No invoices logged yet. Generate your first bill to start building your offline ledger!</div>
+      <div id="ledgerEmptyState" class="empty-state-msg">
+        <p id="ledgerEmptyText">No invoices logged yet. Generate your first bill to start building your offline ledger!</p>
+        <button type="button" id="btnResetLedgerFilters" class="btn-reset-filters hidden">Reset Filters</button>
+      </div>
       <ul id="ledgerList" class="ledger-list">
         <!-- Rendered by JS -->
       </ul>

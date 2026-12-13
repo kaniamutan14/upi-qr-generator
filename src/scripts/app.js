@@ -43,8 +43,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnOpenBackup = document.getElementById('btnOpenBackup');
 
   // ---- DOM References: Itemized Billing & Autocomplete ----
-  const toggleItemizedBtn = document.getElementById('toggleItemizedBtn');
-  const toggleItemizedIcon = document.getElementById('toggleItemizedIcon');
   const itemizedSection = document.getElementById('itemizedSection');
   const itemRowsContainer = document.getElementById('itemRowsContainer');
   const addItemRowBtn = document.getElementById('addItemRowBtn');
@@ -99,13 +97,31 @@ document.addEventListener('DOMContentLoaded', () => {
   const catalogList = document.getElementById('catalogList');
 
   const ledgerModal = document.getElementById('ledgerModal');
+  const dailyRevenueLabel = document.getElementById('dailyRevenueLabel');
   const dailyRevenueText = document.getElementById('dailyRevenueText');
-  const allTimeRevenueText = document.getElementById('allTimeRevenueText');
-  const totalBillsCount = document.getElementById('totalBillsCount');
+  const dailyBillsLabel = document.getElementById('dailyBillsLabel');
+  const dailyBillsCount = document.getElementById('dailyBillsCount');
+  const ledgerSearchField = document.getElementById('ledgerSearchField');
   const ledgerSearchInput = document.getElementById('ledgerSearchInput');
+  const btnClearLedgerSearch = document.getElementById('btnClearLedgerSearch');
+  const ledgerSortSelect = document.getElementById('ledgerSortSelect');
+  const ledgerTotalModeSelect = document.getElementById('ledgerTotalModeSelect');
+  const btnLedgerScopeToggle = document.getElementById('btnLedgerScopeToggle');
+  const ledgerDateRangeBar = document.getElementById('ledgerDateRangeBar');
+  const ledgerDateFrom = document.getElementById('ledgerDateFrom');
+  const ledgerDateTo = document.getElementById('ledgerDateTo');
+  const btnLedgerAmountFilter = document.getElementById('btnLedgerAmountFilter');
+  const ledgerAmountRangeBar = document.getElementById('ledgerAmountRangeBar');
+  const ledgerMinAmount = document.getElementById('ledgerMinAmount');
+  const ledgerMaxAmount = document.getElementById('ledgerMaxAmount');
+  const ledgerFilteredSummary = document.getElementById('ledgerFilteredSummary');
+  const ledgerQuotaNotice = document.getElementById('ledgerQuotaNotice');
+  const btnLedgerExportCsv = document.getElementById('btnLedgerExportCsv');
   const btnClearAllLedger = document.getElementById('btnClearAllLedger');
   const ledgerList = document.getElementById('ledgerList');
   const ledgerEmptyState = document.getElementById('ledgerEmptyState');
+  const ledgerEmptyText = document.getElementById('ledgerEmptyText');
+  const btnResetLedgerFilters = document.getElementById('btnResetLedgerFilters');
 
   const backupModal = document.getElementById('backupModal');
   const btnDownloadJson = document.getElementById('btnDownloadJson');
@@ -151,6 +167,39 @@ document.addEventListener('DOMContentLoaded', () => {
   /** Format itemized rows with 1-based sequential serial numbers for Ledger & CSV display. */
   const formatItemsSummary = (items) => {
     return items.map((i, idx) => `${idx + 1}. ${i.qty}x ${i.name} (@₹${i.price})`).join('; ');
+  };
+
+  const formatLocalDateKey = (dateInput) => {
+    const dt = dateInput instanceof Date ? dateInput : new Date(dateInput);
+    if (Number.isNaN(dt.getTime())) return '';
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const d = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  };
+
+  const formatLocalWeekStartKey = (dateInput = new Date()) => {
+    const dt = dateInput instanceof Date ? new Date(dateInput.getTime()) : new Date(dateInput);
+    if (Number.isNaN(dt.getTime())) return '';
+    const offset = (dt.getDay() + 6) % 7; // Monday start
+    dt.setDate(dt.getDate() - offset);
+    return formatLocalDateKey(dt);
+  };
+
+  const formatLocalMonthKey = (dateInput) => {
+    const key = formatLocalDateKey(dateInput);
+    return key ? key.slice(0, 7) : '';
+  };
+
+  const formatInvoiceNumber = (seq) => `INV-${String(Math.max(1, Math.floor(Number(seq) || 1))).padStart(4, '0')}`;
+
+  const parseInvoiceSeq = (invNumber) => {
+    const match = String(invNumber || '').trim().match(/^INV-(d+)$/i);
+    return match ? parseInt(match[1], 10) : 0;
+  };
+
+  const normalizeLedgerStatus = (status, fallback = 'paid') => {
+    return ['paid', 'pending', 'void'].includes(status) ? status : fallback;
   };
 
   const safeAmount = (value, fallback = 0) => {
@@ -220,8 +269,11 @@ document.addEventListener('DOMContentLoaded', () => {
         qty: Math.max(0.001, safeAmount(item?.qty, 1)),
         price: safeAmount(item?.price)
       }));
+      const rawInvNum = safeText(entry?.invoiceNumber, '', 32).trim().toUpperCase();
       return {
         id: safeText(entry?.id, `inv_restored_${index}`, 120),
+        invoiceNumber: /^INV-\d+$/i.test(rawInvNum) ? rawInvNum : '',
+        status: normalizeLedgerStatus(entry?.status, 'paid'),
         timestamp: Number.isFinite(Number(entry?.timestamp)) ? Number(entry.timestamp) : Date.now(),
         profileId: safeText(entry?.profileId, '', 120),
         profileName: safeText(entry?.profileName, 'Store Checkout', 120),
@@ -238,9 +290,24 @@ document.addEventListener('DOMContentLoaded', () => {
       };
     });
 
+    let maxSeq = ledger.reduce((max, entry) => Math.max(max, parseInvoiceSeq(entry.invoiceNumber)), 0);
+    const missingEntries = ledger
+      .map((entry, idx) => ({ entry, idx }))
+      .filter(({ entry }) => !entry.invoiceNumber)
+      .sort((a, b) => (a.entry.timestamp - b.entry.timestamp) || (b.idx - a.idx));
+
+    missingEntries.forEach(({ entry }) => {
+      maxSeq += 1;
+      entry.invoiceNumber = formatInvoiceNumber(maxSeq);
+    });
+
+    const rawNextSeq = Math.floor(Number(rawState?.nextInvoiceSeq || 0));
+    const nextInvoiceSeq = Math.max(maxSeq + 1, Number.isFinite(rawNextSeq) ? rawNextSeq : 1, 1);
+
     const requestedActiveId = safeText(rawState?.activeProfileId, '', 120);
     return {
       activeProfileId: profileIds.has(requestedActiveId) ? requestedActiveId : (profiles[0]?.id || 'prof_init'),
+      nextInvoiceSeq,
       profiles,
       ledger
     };
@@ -248,6 +315,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const defaultPlatformState = {
     activeProfileId: 'prof_init',
+    nextInvoiceSeq: 1,
     profiles: [],
     ledger: []
   };
@@ -393,17 +461,48 @@ document.addEventListener('DOMContentLoaded', () => {
   // Toast Notification Helper
   // ============================================
   let toastTimer = null;
-  const showToast = (message) => {
+  let toastHideTimer = null;
+  let activeToastAction = null;
+  const showToast = (message, options = {}) => {
     const toast = document.getElementById('payqrToast');
     const msgEl = document.getElementById('toastMessage');
+    const actionBtn = document.getElementById('toastActionBtn');
     if (!toast || !msgEl) return;
+
     msgEl.textContent = message;
-    toast.classList.remove('hidden', 'fadeOut');
     if (toastTimer) clearTimeout(toastTimer);
+    if (toastHideTimer) clearTimeout(toastHideTimer);
+
+    if (actionBtn) {
+      if (options.actionLabel && typeof options.onAction === 'function') {
+        activeToastAction = options.onAction;
+        actionBtn.textContent = options.actionLabel;
+        actionBtn.classList.remove('hidden');
+        actionBtn.onclick = () => {
+          const fn = activeToastAction;
+          activeToastAction = null;
+          if (toastTimer) clearTimeout(toastTimer);
+          toast.classList.add('hidden');
+          actionBtn.classList.add('hidden');
+          if (fn) fn();
+        };
+      } else {
+        activeToastAction = null;
+        actionBtn.classList.add('hidden');
+        actionBtn.onclick = null;
+      }
+    }
+
+    toast.classList.remove('hidden', 'fadeOut');
+    const duration = Number(options.duration) > 0 ? Number(options.duration) : 3200;
     toastTimer = setTimeout(() => {
       toast.classList.add('fadeOut');
-      setTimeout(() => toast.classList.add('hidden'), 260);
-    }, 3200);
+      toastHideTimer = setTimeout(() => {
+        toast.classList.add('hidden');
+        if (actionBtn) actionBtn.classList.add('hidden');
+        activeToastAction = null;
+      }, 260);
+    }, duration);
   };
 
   // ============================================
@@ -534,6 +633,23 @@ document.addEventListener('DOMContentLoaded', () => {
         closeModal(backdrop);
       }
     });
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (autocompleteMenu && !autocompleteMenu.classList.contains('hidden')) {
+      closeAutocompletePopup();
+      return;
+    }
+    if (customerAutocompleteMenu && !customerAutocompleteMenu.classList.contains('hidden')) {
+      closeCustomerAutocomplete();
+      return;
+    }
+    const openModals = Array.from(document.querySelectorAll('.modal-backdrop:not(.hidden)'));
+    const topModal = openModals[openModals.length - 1];
+    if (topModal && !(topModal.id === 'onboardingModal' && platformState.profiles.length === 0)) {
+      closeModal(topModal);
+    }
   });
 
   // Tab switching inside modals
@@ -840,11 +956,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const addBtn = li.querySelector('.btn-add-to-bill');
       if (addBtn) {
         addBtn.addEventListener('click', () => {
-          const isHidden = itemizedSection && itemizedSection.classList.contains('hidden');
-          if (isHidden) {
-            itemizedSection.classList.remove('hidden');
-            if (toggleItemizedBtn) toggleItemizedBtn.classList.add('active');
-            if (toggleItemizedIcon) toggleItemizedIcon.textContent = '–';
+          if (itemizedRows.length === 1 && !itemizedRows[0].name.trim() && !(itemizedRows[0].price > 0)) {
+            itemizedRows = [];
           }
           itemizedRows.push({
             id: Date.now() + Math.floor(Math.random() * 1000),
@@ -954,7 +1067,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const getBillCalculation = () => {
     const hasMeaningfulItems = itemizedRows.some(r => r.name.trim() || r.price > 0);
-    const isItemizedActive = Boolean(itemizedSection && !itemizedSection.classList.contains('hidden') && hasMeaningfulItems);
+    const isItemizedActive = Boolean(hasMeaningfulItems);
 
     const itemsSubtotal = roundToTwo(itemizedRows.reduce((sum, row) => {
       return sum + roundToTwo((row.qty || 0) * (row.price || 0));
@@ -1059,7 +1172,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Check if there are meaningful itemized entries
     const hasItems = itemizedRows.some(r => r.name.trim() || r.price > 0);
-    if (hasItems && !itemizedSection.classList.contains('hidden')) {
+    if (hasItems) {
       amountInput.value = grandTotal > 0 ? grandTotal : '';
       amountInput.readOnly = true;
       if (amountLockHint) amountLockHint.classList.remove('hidden');
@@ -1262,7 +1375,11 @@ document.addEventListener('DOMContentLoaded', () => {
       });
 
       delBtn.addEventListener('click', () => {
+        const wasLocked = Boolean(amountInput && amountInput.readOnly);
         itemizedRows = itemizedRows.filter(r => r.id !== row.id);
+        if (wasLocked && !itemizedRows.some(r => r.name.trim() || r.price > 0)) {
+          amountInput.value = '';
+        }
         renderItemRows();
         updateItemizedTotals();
       });
@@ -1289,28 +1406,11 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   if (clearItemsBtn) {
     clearItemsBtn.addEventListener('click', () => {
+      const wasLocked = Boolean(amountInput && amountInput.readOnly);
       itemizedRows = [];
-      renderItemRows();
-      updateItemizedTotals();
-    });
-  }
-  if (toggleItemizedBtn) {
-    toggleItemizedBtn.addEventListener('click', () => {
-      const isHidden = itemizedSection.classList.contains('hidden');
-      if (isHidden) {
-        itemizedSection.classList.remove('hidden');
-        toggleItemizedBtn.classList.add('active');
-        if (toggleItemizedIcon) toggleItemizedIcon.textContent = '–';
-        if (itemizedRows.length === 0) addItemRow();
-      } else {
-        itemizedSection.classList.add('hidden');
-        toggleItemizedBtn.classList.remove('active');
-        if (toggleItemizedIcon) toggleItemizedIcon.textContent = '+';
-        amountInput.readOnly = false;
-        if (amountLockHint) amountLockHint.classList.add('hidden');
-        closeAutocompletePopup();
-      }
-      updateItemizedTotals();
+      if (wasLocked) amountInput.value = '';
+      addItemRow();
+      closeAutocompletePopup();
     });
   }
 
@@ -1381,29 +1481,46 @@ document.addEventListener('DOMContentLoaded', () => {
   // QR Code & Placard Generation
   // ============================================
 
-  const generateQR = () => {
-    if (!validate()) return;
-    navigator.vibrate?.(50);
-
-    const activeProf = getActiveProfile() || { themeColor: '#00B86B', label: 'Main' };
-    const name = nameInput.value.trim();
-    const upiId = upiInput.value.trim().toLowerCase();
-    const calc = getBillCalculation();
-    const amount = calc.finalTotal > 0 ? String(calc.finalTotal) : '';
-    const note = noteInput.value.trim();
-
-    // Check itemized breakdown state
-    let activeItems = [];
-    if (!itemizedSection.classList.contains('hidden')) {
-      activeItems = itemizedRows
-        .filter(r => r.name.trim() || r.price > 0)
-        .map(r => ({ name: r.name.trim() || 'Item', qty: r.qty || 1, price: r.price || 0 }));
+  const syncCustomerToProfile = (prof, customerName) => {
+    const clean = (customerName || '').trim();
+    if (!prof || !clean) return;
+    if (!prof.customers || typeof prof.customers !== 'object') prof.customers = {};
+    const existingCustKey = Object.keys(prof.customers).find(k => k.toLowerCase() === clean.toLowerCase());
+    const storeKey = existingCustKey || clean;
+    const prevMeta = prof.customers[storeKey] || { count: 0, lastUsed: 0 };
+    if (existingCustKey || Object.keys(prof.customers).length < 500) {
+      prof.customers[storeKey] = {
+        count: Math.max(0, Number(prevMeta.count || 0)) + 1,
+        lastUsed: Date.now()
+      };
     }
+    const idx = platformState.profiles.findIndex(p => p.id === prof.id);
+    if (idx !== -1) platformState.profiles[idx].customers = prof.customers;
+  };
 
-    // Build UPI URL
+  /** Render QR & placard UI for either a newly generated bill or an existing ledger entry (never logs or exposes customerName). */
+  const renderQRPlacard = (payload, options = {}) => {
+    const {
+      name,
+      upiId,
+      baseAmount = 0,
+      deliveryFee = 0,
+      roundUpEnabled = false,
+      roundUpDelta = 0,
+      amount = '',
+      note = '',
+      items = [],
+      themeColor = '#00B86B',
+      logoDataUri = null
+    } = payload;
+
+    const numericAmount = parseFloat(amount || 0);
+    const hasFixedAmount = Number.isFinite(numericAmount) && numericAmount > 0;
+
+    // Build customer-facing UPI URL (never includes internal customerName)
     let upiUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(name)}&cu=INR`;
-    if (calc.finalTotal > 0) {
-      upiUrl += `&am=${calc.finalTotal.toFixed(2)}`;
+    if (hasFixedAmount) {
+      upiUrl += `&am=${numericAmount.toFixed(2)}`;
     }
     if (note) {
       upiUrl += `&tn=${encodeURIComponent(note)}`;
@@ -1412,22 +1529,25 @@ document.addEventListener('DOMContentLoaded', () => {
     currentData = {
       name,
       upiId,
-      baseAmount: calc.baseSubtotal,
-      deliveryFee: calc.deliveryFee,
-      roundUpEnabled: calc.roundUpEnabled,
-      roundUpDelta: calc.roundUpDelta,
-      amount,
+      baseAmount,
+      deliveryFee,
+      roundUpEnabled,
+      roundUpDelta,
+      amount: hasFixedAmount ? String(roundToTwo(numericAmount)) : '',
       note,
       upiUrl,
-      items: activeItems
+      themeColor: safeThemeColor(themeColor),
+      items: Array.isArray(items) ? items : []
     };
 
-    generateBtn.classList.add('loading');
-    generateBtnText.textContent = 'Generating Placard...';
+    if (options.showButtonFeedback && generateBtn && generateBtnText) {
+      generateBtn.classList.add('loading');
+      generateBtnText.textContent = 'Generating Placard...';
+    }
     qrInner.innerHTML = '';
 
-    const themeCol = activeProf.themeColor || '#00B86B';
-    const logoUri = activeProf.logoDataUri || null;
+    const themeCol = safeThemeColor(themeColor);
+    const logoUri = safeLogoDataUri(logoDataUri);
 
     currentQR = new QRCodeStyling({
       width: 260,
@@ -1462,12 +1582,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     currentQR.append(qrInner);
 
-    // Populate on-screen card labels
     qrNameLabel.textContent = name;
     qrUpiLabel.textContent = upiId;
 
-    if (amount && parseFloat(amount) > 0) {
-      qrCardAmount.textContent = `Amount: ₹${formatInr(amount)}`;
+    if (hasFixedAmount) {
+      qrCardAmount.textContent = `Amount: ₹${formatInr(numericAmount)}`;
       qrCardAmount.classList.remove('any-amount');
     } else {
       qrCardAmount.textContent = 'Amount: Any Amount';
@@ -1482,24 +1601,59 @@ document.addEventListener('DOMContentLoaded', () => {
       qrCardNote.style.display = 'none';
     }
 
-    qrAmountText.textContent = amount ? `₹${formatInr(amount)}` : 'Any Amount';
+    qrAmountText.textContent = hasFixedAmount ? `₹${formatInr(numericAmount)}` : 'Any Amount';
     qrPayeeText.textContent = `Pay to ${name}`;
 
+    const delay = options.showButtonFeedback ? 350 : 60;
     setTimeout(() => {
       qrSection.classList.add('visible');
-      setTimeout(() => {
-        qrSection.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }, 100);
+      if (options.scroll !== false) {
+        setTimeout(() => {
+          qrSection.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 100);
+      }
 
-      generateBtn.classList.remove('loading');
-      generateBtn.classList.add('success');
-      generateBtnText.textContent = '✓ Placard Generated!';
+      if (options.showButtonFeedback && generateBtn && generateBtnText) {
+        generateBtn.classList.remove('loading');
+        generateBtn.classList.add('success');
+        generateBtnText.textContent = '✓ Placard Generated!';
 
-      setTimeout(() => {
-        generateBtn.classList.remove('success');
-        generateBtnText.textContent = 'Generate QR & Placard';
-      }, 2500);
-    }, 350);
+        setTimeout(() => {
+          generateBtn.classList.remove('success');
+          generateBtnText.textContent = 'Generate QR & Placard';
+        }, 2500);
+      }
+    }, delay);
+  };
+
+  const generateQR = () => {
+    if (!validate()) return;
+    navigator.vibrate?.(50);
+
+    const activeProf = getActiveProfile() || { themeColor: '#00B86B', label: 'Main' };
+    const name = nameInput.value.trim();
+    const upiId = upiInput.value.trim().toLowerCase();
+    const calc = getBillCalculation();
+    const amount = calc.finalTotal > 0 ? String(calc.finalTotal) : '';
+    const note = noteInput.value.trim();
+
+    const activeItems = itemizedRows
+      .filter(r => r.name.trim() || r.price > 0)
+      .map(r => ({ name: r.name.trim() || 'Item', qty: r.qty || 1, price: r.price || 0 }));
+
+    renderQRPlacard({
+      name,
+      upiId,
+      baseAmount: calc.baseSubtotal,
+      deliveryFee: calc.deliveryFee,
+      roundUpEnabled: calc.roundUpEnabled,
+      roundUpDelta: calc.roundUpDelta,
+      amount,
+      note,
+      items: activeItems,
+      themeColor: activeProf.themeColor || '#00B86B',
+      logoDataUri: activeProf.logoDataUri || null
+    }, { showButtonFeedback: true, scroll: true });
 
     // 1. Auto-save input modifications back into active profile if checked
     if (saveProfileCheck.checked && activeProf.id) {
@@ -1524,23 +1678,21 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const customerName = customerNameInput ? customerNameInput.value.trim() : '';
     if (activeProf && customerName) {
-      if (!activeProf.customers || typeof activeProf.customers !== 'object') activeProf.customers = {};
-      const existingCustKey = Object.keys(activeProf.customers).find(k => k.toLowerCase() === customerName.toLowerCase());
-      const storeKey = existingCustKey || customerName;
-      const prevMeta = activeProf.customers[storeKey] || { count: 0, lastUsed: 0 };
-      if (existingCustKey || Object.keys(activeProf.customers).length < 500) {
-        activeProf.customers[storeKey] = {
-          count: Math.max(0, Number(prevMeta.count || 0)) + 1,
-          lastUsed: Date.now()
-        };
-      }
-      const idx = platformState.profiles.findIndex(p => p.id === activeProf.id);
-      if (idx !== -1) platformState.profiles[idx].customers = activeProf.customers;
+      syncCustomerToProfile(activeProf, customerName);
     }
 
-    // 3. Log transaction to Recent Invoices Ledger
+    // 3. Assign sequential biller invoice number & log transaction to Recent Invoices Ledger
+    const nextSeq = Math.max(
+      1,
+      Number(platformState.nextInvoiceSeq || 1),
+      (platformState.ledger || []).reduce((max, entry) => Math.max(max, parseInvoiceSeq(entry.invoiceNumber)), 0) + 1
+    );
+    platformState.nextInvoiceSeq = nextSeq + 1;
+
     const invoiceLog = {
-      id: 'inv_' + Date.now(),
+      id: 'inv_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      invoiceNumber: formatInvoiceNumber(nextSeq),
+      status: 'pending',
       timestamp: Date.now(),
       profileId: activeProf.id || 'unknown',
       profileName: activeProf.label || 'Store Checkout',
@@ -1575,7 +1727,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!qrCanvas) return null;
 
     const activeProf = getActiveProfile() || {};
-    const themeCol = activeProf.themeColor || '#00B86B';
+    const themeCol = currentData.themeColor || activeProf.themeColor || '#00B86B';
 
     const name = currentData.name || 'Merchant Payment';
     const upiId = currentData.upiId || '';
@@ -1817,75 +1969,358 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   // ============================================
-  // Recent Invoices Ledger Modal (with Sorting & Filtering)
+  // Recent Invoices Ledger Modal (Today Analytics, Range & Status Filters)
   // ============================================
 
-  let activeLedgerFilter = 'all';
+  const LEDGER_TOTAL_MODE_KEY = 'payqr_ledger_total_mode';
+  const SEARCH_PLACEHOLDERS = {
+    all: '🔍 Search #INV, name, item, ₹...',
+    customer: '🔍 Search customer name...',
+    item: '🔍 Search item name...',
+    invoice: '🔍 Search # (e.g. INV-0001)...',
+    note: '🔍 Search note or ₹ amount...'
+  };
+
+  let activeLedgerPeriod = 'all';
+  let activeLedgerStatus = 'all';
   let activeLedgerSort = 'newest';
+  let activeLedgerSearchField = 'all';
+  let activeLedgerScope = 'all';
+  let isAmountFilterOpen = false;
+  let activeLedgerTotalMode = localStorage.getItem(LEDGER_TOTAL_MODE_KEY) === 'paid' ? 'paid' : 'non-void';
+  let editingLedgerId = null;
+  let lastFilteredLedgerLogs = [];
+  let lastDeletedLedgerEntry = null;
+  let ledgerSearchTimer = null;
+
+  const isBillIncludedInTotal = (entry, mode = activeLedgerTotalMode) => {
+    const status = normalizeLedgerStatus(entry?.status, 'paid');
+    return mode === 'paid' ? status === 'paid' : status !== 'void';
+  };
+
+  const getLedgerAmountRange = () => {
+    const rawMin = ledgerMinAmount ? ledgerMinAmount.value.trim() : '';
+    const rawMax = ledgerMaxAmount ? ledgerMaxAmount.value.trim() : '';
+    const parsedMin = rawMin !== '' ? parseFloat(rawMin) : NaN;
+    const parsedMax = rawMax !== '' ? parseFloat(rawMax) : NaN;
+    let minVal = Number.isFinite(parsedMin) ? parsedMin : null;
+    let maxVal = Number.isFinite(parsedMax) ? parsedMax : null;
+    if (minVal !== null && maxVal !== null && minVal > maxVal) {
+      [minVal, maxVal] = [maxVal, minVal];
+    }
+    return { minVal, maxVal, active: minVal !== null || maxVal !== null };
+  };
+
+  const hasActiveLedgerFilter = () => {
+    const filterText = ledgerSearchInput ? ledgerSearchInput.value.trim() : '';
+    return Boolean(
+      activeLedgerPeriod !== 'all' ||
+      activeLedgerStatus !== 'all' ||
+      activeLedgerScope !== 'all' ||
+      getLedgerAmountRange().active ||
+      filterText
+    );
+  };
+
+  const getLedgerFilterSummaryLabel = () => {
+    const parts = [];
+    if (activeLedgerPeriod === 'today') parts.push('Today');
+    else if (activeLedgerPeriod === 'week') parts.push('This Week');
+    else if (activeLedgerPeriod === 'month') parts.push('This Month');
+    else if (activeLedgerPeriod === 'range') {
+      const fromVal = ledgerDateFrom ? ledgerDateFrom.value : '';
+      const toVal = ledgerDateTo ? ledgerDateTo.value : '';
+      if (fromVal && toVal) parts.push(`${fromVal} to ${toVal}`);
+      else if (fromVal) parts.push(`From ${fromVal}`);
+      else if (toVal) parts.push(`Until ${toVal}`);
+      else parts.push('Date Range');
+    }
+
+    if (activeLedgerStatus !== 'all') {
+      parts.push(activeLedgerStatus.charAt(0).toUpperCase() + activeLedgerStatus.slice(1));
+    }
+
+    const { minVal, maxVal } = getLedgerAmountRange();
+    if (minVal !== null && maxVal !== null) parts.push(`₹${formatInr(minVal)}–₹${formatInr(maxVal)}`);
+    else if (minVal !== null) parts.push(`≥ ₹${formatInr(minVal)}`);
+    else if (maxVal !== null) parts.push(`≤ ₹${formatInr(maxVal)}`);
+
+    if (activeLedgerScope === 'current') {
+      const activeProf = getActiveProfile();
+      parts.push(activeProf?.label || 'Current Store');
+    }
+
+    return parts.length > 0 ? parts.join(' • ') : 'Filtered';
+  };
+
+  const syncLedgerToolbarUI = () => {
+    if (ledgerSearchField) ledgerSearchField.value = activeLedgerSearchField;
+    if (ledgerSearchInput) {
+      ledgerSearchInput.placeholder = SEARCH_PLACEHOLDERS[activeLedgerSearchField] || SEARCH_PLACEHOLDERS.all;
+    }
+    if (btnClearLedgerSearch) {
+      const hasQuery = Boolean(ledgerSearchInput && ledgerSearchInput.value.trim());
+      btnClearLedgerSearch.classList.toggle('hidden', !hasQuery);
+    }
+    if (ledgerSortSelect) ledgerSortSelect.value = activeLedgerSort;
+    if (ledgerTotalModeSelect) ledgerTotalModeSelect.value = activeLedgerTotalMode;
+
+    document.querySelectorAll('.ledger-quick-filters .filter-pill[data-period]').forEach(pill => {
+      pill.classList.toggle('active', pill.getAttribute('data-period') === activeLedgerPeriod);
+    });
+
+    document.querySelectorAll('.ledger-quick-filters .filter-pill[data-status]').forEach(pill => {
+      pill.classList.toggle('active', pill.getAttribute('data-status') === activeLedgerStatus);
+    });
+
+    const amountRange = getLedgerAmountRange();
+    if (btnLedgerAmountFilter) {
+      btnLedgerAmountFilter.classList.toggle('active', isAmountFilterOpen || amountRange.active);
+      if (amountRange.minVal !== null && amountRange.maxVal !== null) {
+        btnLedgerAmountFilter.textContent = `₹${formatInr(amountRange.minVal)}–${formatInr(amountRange.maxVal)}`;
+      } else if (amountRange.minVal !== null) {
+        btnLedgerAmountFilter.textContent = `₹ ≥ ${formatInr(amountRange.minVal)}`;
+      } else if (amountRange.maxVal !== null) {
+        btnLedgerAmountFilter.textContent = `₹ ≤ ${formatInr(amountRange.maxVal)}`;
+      } else {
+        btnLedgerAmountFilter.textContent = '₹ Custom';
+      }
+    }
+
+    if (btnLedgerScopeToggle) {
+      const isCurrentStore = activeLedgerScope === 'current';
+      const activeProf = getActiveProfile();
+      btnLedgerScopeToggle.classList.toggle('active', isCurrentStore);
+      btnLedgerScopeToggle.textContent = isCurrentStore
+        ? `Store: ${activeProf?.label || 'Current'}`
+        : 'All Stores';
+    }
+
+    if (ledgerDateRangeBar) {
+      ledgerDateRangeBar.classList.toggle('hidden', activeLedgerPeriod !== 'range');
+    }
+    if (ledgerAmountRangeBar) {
+      ledgerAmountRangeBar.classList.toggle('hidden', !isAmountFilterOpen && !amountRange.active);
+    }
+  };
+
+  const resetLedgerControls = () => {
+    activeLedgerPeriod = 'all';
+    activeLedgerStatus = 'all';
+    activeLedgerSort = 'newest';
+    activeLedgerSearchField = 'all';
+    activeLedgerScope = 'all';
+    isAmountFilterOpen = false;
+    editingLedgerId = null;
+    if (ledgerSearchInput) ledgerSearchInput.value = '';
+    if (ledgerDateFrom) ledgerDateFrom.value = '';
+    if (ledgerDateTo) ledgerDateTo.value = '';
+    if (ledgerMinAmount) ledgerMinAmount.value = '';
+    if (ledgerMaxAmount) ledgerMaxAmount.value = '';
+    syncLedgerToolbarUI();
+  };
+
+  const ensureDefaultDateRange = () => {
+    if (!ledgerDateFrom || !ledgerDateTo) return;
+    if (!ledgerDateFrom.value && !ledgerDateTo.value) {
+      const now = new Date();
+      const weekAgo = new Date(now.getTime());
+      weekAgo.setDate(weekAgo.getDate() - 6);
+      ledgerDateFrom.value = formatLocalDateKey(weekAgo);
+      ledgerDateTo.value = formatLocalDateKey(now);
+    }
+  };
 
   const renderLedger = () => {
     if (!ledgerList) return;
     ledgerList.innerHTML = '';
+    syncLedgerToolbarUI();
 
-    const filterText = (ledgerSearchInput ? ledgerSearchInput.value : '').toLowerCase().trim();
-    let logs = [...(platformState.ledger || [])];
-    const todayStr = new Date().toDateString();
+    const allLogs = platformState.ledger || [];
+    const filterRaw = ledgerSearchInput ? ledgerSearchInput.value : '';
+    const filterText = filterRaw.toLowerCase().trim();
+    const normalizedAmtFilter = filterText.replace(/[₹,\s]/g, '');
+
+    // Today-only summary metrics (local calendar date, respecting Total Mode)
+    const now = new Date();
+    const todayKey = formatLocalDateKey(now);
+    const weekStartKey = formatLocalWeekStartKey(now);
+    const monthKey = formatLocalMonthKey(now);
+
     let todayVol = 0;
-    let allTimeVol = 0;
-
-    (platformState.ledger || []).forEach(log => {
-      const amt = parseFloat(log.amount) || 0;
-      allTimeVol += amt;
-      if (new Date(log.timestamp).toDateString() === todayStr) {
-        todayVol += amt;
-      }
+    let todayBills = 0;
+    allLogs.forEach(log => {
+      if (formatLocalDateKey(log.timestamp) !== todayKey) return;
+      if (!isBillIncludedInTotal(log, activeLedgerTotalMode)) return;
+      todayVol += parseFloat(log.amount) || 0;
+      todayBills += 1;
     });
 
+    if (dailyRevenueLabel) {
+      dailyRevenueLabel.textContent = activeLedgerTotalMode === 'paid' ? "Today's Volume (Paid)" : "Today's Volume";
+    }
+    if (dailyBillsLabel) {
+      dailyBillsLabel.textContent = activeLedgerTotalMode === 'paid' ? "Today's Bills (Paid)" : "Today's Bills";
+    }
     if (dailyRevenueText) dailyRevenueText.textContent = `₹${formatInr(todayVol)}`;
-    if (allTimeRevenueText) allTimeRevenueText.textContent = `₹${formatInr(allTimeVol)}`;
-    if (totalBillsCount) totalBillsCount.textContent = (platformState.ledger || []).length.toString();
+    if (dailyBillsCount) dailyBillsCount.textContent = todayBills.toString();
 
-    // Apply Quick Pill Filters
-    const now = new Date();
-    const todayISO = now.toISOString().split('T')[0];
-    const monthISO = todayISO.slice(0, 7);
+    let logs = [...allLogs];
 
-    if (activeLedgerFilter === 'today') {
-      logs = logs.filter(l => (l.date || new Date(l.timestamp).toISOString()).startsWith(todayISO));
-    } else if (activeLedgerFilter === 'month') {
-      logs = logs.filter(l => (l.date || new Date(l.timestamp).toISOString()).startsWith(monthISO));
-    } else if (activeLedgerFilter === 'high-value') {
-      logs = logs.filter(l => parseFloat(l.amount || 0) >= 500);
+    // 1. Store Scope Filter
+    if (activeLedgerScope === 'current') {
+      const activeProf = getActiveProfile();
+      if (activeProf) {
+        logs = logs.filter(l => l.profileId === activeProf.id);
+      }
     }
 
-    // Apply Text Search Filter
-    if (filterText) {
+    // 2. Composable Period, Status & Custom Amount Filters
+    if (activeLedgerPeriod === 'today') {
+      logs = logs.filter(l => formatLocalDateKey(l.timestamp) === todayKey);
+    } else if (activeLedgerPeriod === 'week') {
       logs = logs.filter(l => {
-        const matchNote = (l.note || '').toLowerCase().includes(filterText);
-        const matchProf = (l.profileName || '').toLowerCase().includes(filterText);
-        const matchAmt = (l.amount || '').toString().includes(filterText);
-        const matchCustomer = (l.customerName || '').toLowerCase().includes(filterText);
-        const matchItems = (l.items || []).some(i => (i.name || '').toLowerCase().includes(filterText));
-        return matchNote || matchProf || matchAmt || matchCustomer || matchItems;
+        const key = formatLocalDateKey(l.timestamp);
+        return key >= weekStartKey && key <= todayKey;
+      });
+    } else if (activeLedgerPeriod === 'month') {
+      logs = logs.filter(l => formatLocalMonthKey(l.timestamp) === monthKey);
+    } else if (activeLedgerPeriod === 'range') {
+      let fromKey = ledgerDateFrom ? ledgerDateFrom.value : '';
+      let toKey = ledgerDateTo ? ledgerDateTo.value : '';
+      if (fromKey && toKey && fromKey > toKey) {
+        [fromKey, toKey] = [toKey, fromKey];
+      }
+      if (fromKey || toKey) {
+        logs = logs.filter(l => {
+          const key = formatLocalDateKey(l.timestamp);
+          if (!key) return false;
+          if (fromKey && key < fromKey) return false;
+          if (toKey && key > toKey) return false;
+          return true;
+        });
+      }
+    }
+
+    if (activeLedgerStatus !== 'all') {
+      logs = logs.filter(l => normalizeLedgerStatus(l.status, 'paid') === activeLedgerStatus);
+    }
+
+    const amountRange = getLedgerAmountRange();
+    if (amountRange.active) {
+      logs = logs.filter(l => {
+        const amt = parseFloat(l.amount || 0);
+        if (amountRange.minVal !== null && amt < amountRange.minVal) return false;
+        if (amountRange.maxVal !== null && amt > amountRange.maxVal) return false;
+        return true;
       });
     }
 
-    // Apply Sort Ordering
-    if (activeLedgerSort === 'oldest') {
-      logs.reverse();
-    } else if (activeLedgerSort === 'amount-desc') {
-      logs.sort((a, b) => parseFloat(b.amount || 0) - parseFloat(a.amount || 0));
-    } else if (activeLedgerSort === 'amount-asc') {
-      logs.sort((a, b) => parseFloat(a.amount || 0) - parseFloat(b.amount || 0));
+    // 3. Targeted Text Search Filter
+    if (filterText) {
+      logs = logs.filter(l => {
+        const invNum = (l.invoiceNumber || '').toLowerCase();
+        const cust = (l.customerName || '').toLowerCase();
+        const note = (l.note || '').toLowerCase();
+        const prof = (l.profileName || '').toLowerCase();
+        const status = normalizeLedgerStatus(l.status, 'paid');
+        const amtStr = roundToTwo(l.amount || 0).toString();
+        const items = l.items || [];
+
+        const matchCustomer = cust.includes(filterText);
+        const matchItem = items.some(i => (i.name || '').toLowerCase().includes(filterText));
+        const matchInvoice = invNum.includes(filterText) || (
+          /^\d+$/.test(filterText) && String(parseInvoiceSeq(invNum)).includes(String(parseInt(filterText, 10)))
+        );
+        const matchNote = note.includes(filterText);
+        const matchAmt = normalizedAmtFilter ? amtStr.includes(normalizedAmtFilter) : false;
+
+        if (activeLedgerSearchField === 'customer') return matchCustomer;
+        if (activeLedgerSearchField === 'item') return matchItem;
+        if (activeLedgerSearchField === 'invoice') return matchInvoice;
+        if (activeLedgerSearchField === 'note') return matchNote || matchAmt;
+        return matchCustomer || matchItem || matchInvoice || matchNote || matchAmt || prof.includes(filterText) || status.includes(filterText);
+      });
     }
 
+    // 4. Sort Ordering
+    const statusWeight = (entry, mode) => {
+      const s = normalizeLedgerStatus(entry.status, 'paid');
+      if (mode === 'paid-first') return s === 'paid' ? 0 : (s === 'pending' ? 1 : 2);
+      if (mode === 'pending-first') return s === 'pending' ? 0 : (s === 'paid' ? 1 : 2);
+      return 0;
+    };
+
+    if (activeLedgerSort === 'oldest') {
+      logs.sort((a, b) => Number(a.timestamp || 0) - Number(b.timestamp || 0));
+    } else if (activeLedgerSort === 'amount-desc') {
+      logs.sort((a, b) => (parseFloat(b.amount || 0) - parseFloat(a.amount || 0)) || (Number(b.timestamp || 0) - Number(a.timestamp || 0)));
+    } else if (activeLedgerSort === 'amount-asc') {
+      logs.sort((a, b) => (parseFloat(a.amount || 0) - parseFloat(b.amount || 0)) || (Number(b.timestamp || 0) - Number(a.timestamp || 0)));
+    } else if (activeLedgerSort === 'paid-first' || activeLedgerSort === 'pending-first') {
+      logs.sort((a, b) => (statusWeight(a, activeLedgerSort) - statusWeight(b, activeLedgerSort)) || (Number(b.timestamp || 0) - Number(a.timestamp || 0)));
+    } else {
+      logs.sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0));
+    }
+
+    lastFilteredLedgerLogs = logs;
+
+    const hasActiveFilter = hasActiveLedgerFilter();
+
+    // 5. Filtered Summary Strip & Storage Quota Notice
+    if (ledgerFilteredSummary) {
+      if (hasActiveFilter && allLogs.length > 0) {
+        let filteredVol = 0;
+        let includedCount = 0;
+        logs.forEach(log => {
+          if (isBillIncludedInTotal(log, activeLedgerTotalMode)) {
+            filteredVol += parseFloat(log.amount) || 0;
+            includedCount += 1;
+          }
+        });
+        const modeTag = activeLedgerTotalMode === 'paid' ? 'Paid Only' : 'Non-Void';
+        const filterTag = getLedgerFilterSummaryLabel();
+        const extraMatched = logs.length !== includedCount ? ` (${logs.length} shown)` : '';
+        ledgerFilteredSummary.textContent = `${filterTag} (${modeTag}): ${includedCount} bill${includedCount === 1 ? '' : 's'} • ₹${formatInr(filteredVol)}${extraMatched}`;
+        ledgerFilteredSummary.classList.remove('hidden');
+      } else {
+        ledgerFilteredSummary.textContent = '';
+        ledgerFilteredSummary.classList.add('hidden');
+      }
+    }
+
+    if (ledgerQuotaNotice) {
+      if (allLogs.length >= 300) {
+        ledgerQuotaNotice.textContent = `⚠️ ${allLogs.length}/${MAX_LEDGER_ENTRIES} bills stored — export CSV/JSON to archive older bills.`;
+        ledgerQuotaNotice.classList.remove('hidden');
+      } else {
+        ledgerQuotaNotice.textContent = '';
+        ledgerQuotaNotice.classList.add('hidden');
+      }
+    }
+
+    // 6. Empty State Handling
     if (logs.length === 0) {
       if (ledgerEmptyState) ledgerEmptyState.classList.remove('hidden');
+      if (ledgerEmptyText) {
+        ledgerEmptyText.textContent = allLogs.length === 0
+          ? 'No invoices logged yet. Generate your first bill to start building your offline ledger!'
+          : 'No bills match your current search or period filters.';
+      }
+      if (btnResetLedgerFilters) {
+        btnResetLedgerFilters.classList.toggle('hidden', !(allLogs.length > 0 && hasActiveFilter));
+      }
       return;
     }
     if (ledgerEmptyState) ledgerEmptyState.classList.add('hidden');
 
+    // 7. Render Ledger Rows
+    const fragment = document.createDocumentFragment();
     logs.forEach(item => {
+      const status = normalizeLedgerStatus(item.status, 'paid');
+      const statusLabel = status === 'paid' ? '✓ Paid' : (status === 'void' ? '✕ Void' : '⏳ Pending');
+      const toggleNextLabel = status === 'paid' ? '⏳ Mark Pending' : '✓ Mark Paid';
+
       const dt = new Date(item.timestamp);
       const timeFormatted = dt.toLocaleDateString('en-IN') + ' ' + dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
       const baseSummary = item.items && item.items.length > 0
@@ -1899,14 +2334,54 @@ document.addEventListener('DOMContentLoaded', () => {
         : baseSummary;
 
       const customerBadgeHtml = item.customerName
-        ? `<span class="ledger-customer-badge">👤 ${escapeHTML(item.customerName)}</span>`
+        ? `<button type="button" class="ledger-customer-badge ledger-customer-badge--clickable" data-action="filter-customer" data-customer="${escapeHTML(item.customerName)}" title="Filter bills for ${escapeHTML(item.customerName)}">👤 ${escapeHTML(item.customerName)}</button>`
         : '';
+
+      const numericAmt = parseFloat(item.amount || 0);
+      const amountHtml = numericAmt > 0
+        ? `<div class="lb-amount">₹${formatInr(numericAmt)}</div>`
+        : `<div class="lb-amount lb-amount--any">Any Amount</div>`;
+
+      const editPanelHtml = editingLedgerId === item.id
+        ? `<form class="ledger-edit-panel" data-edit-id="${escapeHTML(item.id)}">
+            <div class="ledger-edit-grid">
+              <label class="ledger-edit-field">
+                <span>Customer Name (internal)</span>
+                <input type="text" name="editCustomer" class="input-field ledger-edit-input" value="${escapeHTML(item.customerName || '')}" placeholder="e.g. Rahul Sharma" maxlength="120">
+              </label>
+              <label class="ledger-edit-field">
+                <span>Payment Status</span>
+                <select name="editStatus" class="input-field ledger-edit-input">
+                  <option value="pending" ${status === 'pending' ? 'selected' : ''}>⏳ Pending</option>
+                  <option value="paid" ${status === 'paid' ? 'selected' : ''}>✓ Paid</option>
+                  <option value="void" ${status === 'void' ? 'selected' : ''}>✕ Void / Cancelled</option>
+                </select>
+              </label>
+              <label class="ledger-edit-field ledger-edit-field--full">
+                <span>Note</span>
+                <input type="text" name="editNote" class="input-field ledger-edit-input" value="${escapeHTML(item.note || '')}" placeholder="Bill note" maxlength="500">
+              </label>
+            </div>
+            <div class="ledger-edit-actions">
+              <button type="button" class="btn-ledger-action" data-action="cancel-edit">Cancel</button>
+              <button type="submit" class="btn-ledger-action btn-ledger-action--primary">Save Changes</button>
+            </div>
+          </form>`
+        : '';
+
       const li = document.createElement('li');
-      li.className = 'ledger-item';
+      li.className = `ledger-item${status === 'void' ? ' ledger-item--void' : ''}`;
+      li.setAttribute('data-id', item.id);
       li.innerHTML = `
         <div class="ledger-header-line">
-          <span class="lh-time">${escapeHTML(timeFormatted)}</span>
-          <span class="lh-prof">${escapeHTML(item.profileName || 'General')}</span>
+          <div class="ledger-header-left">
+            <span class="lh-inv-num">${escapeHTML(item.invoiceNumber || 'INV-0000')}</span>
+            <span class="lh-time">${escapeHTML(timeFormatted)}</span>
+          </div>
+          <div class="ledger-header-right">
+            <span class="ledger-status-badge ledger-status-badge--${status}">${statusLabel}</span>
+            <span class="lh-prof">${escapeHTML(item.profileName || 'General')}</span>
+          </div>
         </div>
         <div class="ledger-body">
           <div class="lb-details">
@@ -1914,27 +2389,81 @@ document.addEventListener('DOMContentLoaded', () => {
             <p class="lb-note">${escapeHTML(item.note || 'No transaction note')}</p>
             <p class="lb-items">${escapeHTML(itemsSummary)}</p>
           </div>
-          <div class="lb-amount">₹${formatInr(item.amount || 0)}</div>
+          ${amountHtml}
         </div>
+        ${editPanelHtml}
         <div class="ledger-actions">
-          <button type="button" class="btn-ledger-action btn-dup">🔄 Reopen & Duplicate</button>
-          <button type="button" class="btn-ledger-action btn-del-log" style="color: var(--error);">🗑️ Delete</button>
+          <button type="button" class="btn-ledger-action btn-ledger-action--primary" data-action="view-qr">📲 View QR</button>
+          <button type="button" class="btn-ledger-action" data-action="duplicate">🔄 Duplicate</button>
+          <button type="button" class="btn-ledger-action" data-action="toggle-status">${toggleNextLabel}</button>
+          <button type="button" class="btn-ledger-action" data-action="edit">✏️ Edit</button>
+          <button type="button" class="btn-ledger-action btn-ledger-action--danger" data-action="delete">🗑️ Delete</button>
         </div>
       `;
+      fragment.appendChild(li);
+    });
 
-      // Reopen & Duplicate action
-      li.querySelector('.btn-dup').addEventListener('click', () => {
-        // Find profile and switch to it if exists
+    ledgerList.appendChild(fragment);
+  };
+
+  // Delegated Ledger Item Actions (View QR, Duplicate, Toggle Paid/Pending, Edit, Delete, Customer Filter)
+  if (ledgerList) {
+    ledgerList.addEventListener('click', (e) => {
+      const actionEl = e.target.closest('[data-action]');
+      if (!actionEl) return;
+      const action = actionEl.getAttribute('data-action');
+      const rowEl = actionEl.closest('.ledger-item');
+      const itemId = rowEl ? rowEl.getAttribute('data-id') : null;
+      const itemIdx = itemId ? (platformState.ledger || []).findIndex(l => l.id === itemId) : -1;
+      const item = itemIdx !== -1 ? platformState.ledger[itemIdx] : null;
+
+      if (action === 'filter-customer') {
+        const custName = actionEl.getAttribute('data-customer') || '';
+        if (custName && ledgerSearchInput) {
+          activeLedgerSearchField = 'customer';
+          ledgerSearchInput.value = custName;
+          renderLedger();
+        }
+        return;
+      }
+
+      if (!item) return;
+
+      if (action === 'view-qr') {
+        const matchedProf = platformState.profiles.find(p => p.id === item.profileId) || getActiveProfile() || {};
+        const payeeName = item.payeeName || matchedProf.name || nameInput.value.trim() || 'Merchant';
+        const payeeUpi = item.upiId || matchedProf.upiId || upiInput.value.trim().toLowerCase();
+        renderQRPlacard({
+          name: payeeName,
+          upiId: payeeUpi,
+          baseAmount: item.baseAmount ?? item.amount ?? 0,
+          deliveryFee: item.deliveryFee || 0,
+          roundUpEnabled: Boolean(item.roundUpEnabled || (item.roundUpDelta || 0) > 0),
+          roundUpDelta: item.roundUpDelta || 0,
+          amount: Number(item.amount) > 0 ? String(item.amount) : '',
+          note: item.note || '',
+          items: item.items || [],
+          themeColor: matchedProf.themeColor || '#00B86B',
+          logoDataUri: matchedProf.logoDataUri || null
+        }, { showButtonFeedback: false, scroll: true });
+        closeModal(ledgerModal);
+        navigator.vibrate?.(25);
+        showToast(`📲 Loaded ${item.invoiceNumber || 'bill'} QR ready to share!`);
+        return;
+      }
+
+      if (action === 'duplicate') {
         if (item.profileId) {
           const matchedProf = platformState.profiles.find(p => p.id === item.profileId);
-          if (matchedProf) {
+          if (matchedProf && platformState.activeProfileId !== matchedProf.id) {
             platformState.activeProfileId = matchedProf.id;
+            savePlatformState();
             applyActiveProfileToUI();
           }
         }
 
         const restoredBase = item.baseAmount ?? item.amount ?? '';
-        amountInput.value = restoredBase || '';
+        amountInput.value = Number(restoredBase) > 0 ? String(restoredBase) : '';
         noteInput.value = item.note || '';
         if (customerNameInput) customerNameInput.value = item.customerName || '';
 
@@ -1951,81 +2480,231 @@ document.addEventListener('DOMContentLoaded', () => {
           localStorage.setItem('payqr_round_up_enabled', toggleRoundUp.checked.toString());
         }
 
-        // Check if invoice had itemized entries
         if (item.items && item.items.length > 0) {
-          itemizedSection.classList.remove('hidden');
-          if (toggleItemizedBtn) toggleItemizedBtn.classList.add('active');
-          if (toggleItemizedIcon) toggleItemizedIcon.textContent = '–';
-          
-          itemizedRows = item.items.map(i => ({
-            id: Date.now() + Math.floor(Math.random() * 1000),
+          itemizedRows = item.items.map((i, idx) => ({
+            id: Date.now() + idx + Math.floor(Math.random() * 1000),
             name: i.name || '',
             qty: i.qty || 1,
             price: i.price || 0
           }));
           renderItemRows();
         } else {
-          itemizedSection.classList.add('hidden');
-          if (toggleItemizedBtn) toggleItemizedBtn.classList.remove('active');
-          if (toggleItemizedIcon) toggleItemizedIcon.textContent = '+';
           itemizedRows = [];
-          renderItemRows();
+          addItemRow();
           amountInput.readOnly = false;
           if (amountLockHint) amountLockHint.classList.add('hidden');
         }
         updateBillSummaryUI();
+        if (qrSection) qrSection.classList.remove('visible');
 
         closeModal(ledgerModal);
         window.scrollTo({ top: 0, behavior: 'smooth' });
         navigator.vibrate?.(40);
-        showToast('🔄 Reopened past invoice ready for duplication!');
-      });
+        showToast(`🔄 Duplicated ${item.invoiceNumber || 'bill'} — edit or generate QR!`);
+        return;
+      }
 
-      // Delete action
-      li.querySelector('.btn-del-log').addEventListener('click', () => {
-        platformState.ledger = platformState.ledger.filter(l => l.id !== item.id);
+      if (action === 'toggle-status') {
+        const curStatus = normalizeLedgerStatus(item.status, 'paid');
+        item.status = curStatus === 'paid' ? 'pending' : 'paid';
         savePlatformState();
-        renderLedger(ledgerSearchInput ? ledgerSearchInput.value : '');
-      });
+        renderLedger();
+        navigator.vibrate?.(15);
+        showToast(item.status === 'paid' ? `✓ Marked ${item.invoiceNumber} as Paid` : `⏳ Marked ${item.invoiceNumber} as Pending`);
+        return;
+      }
 
-      ledgerList.appendChild(li);
+      if (action === 'edit') {
+        editingLedgerId = editingLedgerId === item.id ? null : item.id;
+        renderLedger();
+        return;
+      }
+
+      if (action === 'cancel-edit') {
+        editingLedgerId = null;
+        renderLedger();
+        return;
+      }
+
+      if (action === 'delete') {
+        const [removed] = platformState.ledger.splice(itemIdx, 1);
+        lastDeletedLedgerEntry = { entry: removed, index: itemIdx };
+        if (editingLedgerId === item.id) editingLedgerId = null;
+        savePlatformState();
+        renderLedger();
+        navigator.vibrate?.(20);
+        showToast(`🗑️ Deleted ${removed.invoiceNumber || 'bill'}`, {
+          actionLabel: 'Undo',
+          duration: 5000,
+          onAction: () => {
+            if (!lastDeletedLedgerEntry) return;
+            const { entry, index } = lastDeletedLedgerEntry;
+            lastDeletedLedgerEntry = null;
+            const insertAt = Math.min(Math.max(0, index), platformState.ledger.length);
+            platformState.ledger.splice(insertAt, 0, entry);
+            if (platformState.ledger.length > MAX_LEDGER_ENTRIES) {
+              platformState.ledger.pop();
+            }
+            savePlatformState();
+            renderLedger();
+            showToast(`↩️ Restored ${entry.invoiceNumber || 'bill'}`);
+          }
+        });
+      }
     });
-  };
+
+    ledgerList.addEventListener('submit', (e) => {
+      const form = e.target.closest('.ledger-edit-panel');
+      if (!form) return;
+      e.preventDefault();
+      const editId = form.getAttribute('data-edit-id');
+      const target = (platformState.ledger || []).find(l => l.id === editId);
+      if (!target) return;
+
+      const nextCustomer = safeText(form.querySelector('[name="editCustomer"]')?.value || '', '', 120).trim();
+      const nextNote = safeText(form.querySelector('[name="editNote"]')?.value || '', '', 500).trim();
+      const nextStatus = normalizeLedgerStatus(form.querySelector('[name="editStatus"]')?.value, target.status || 'paid');
+
+      target.customerName = nextCustomer;
+      target.note = nextNote;
+      target.status = nextStatus;
+
+      if (nextCustomer) {
+        const matchedProf = platformState.profiles.find(p => p.id === target.profileId) || getActiveProfile();
+        syncCustomerToProfile(matchedProf, nextCustomer);
+      }
+
+      editingLedgerId = null;
+      savePlatformState();
+      renderLedger();
+      showToast(`✓ Updated ${target.invoiceNumber || 'bill'}`);
+    });
+  }
 
   if (btnOpenLedger) {
     btnOpenLedger.addEventListener('click', () => {
-      if (ledgerSearchInput) ledgerSearchInput.value = '';
+      resetLedgerControls();
       renderLedger();
       openModal(ledgerModal);
     });
   }
 
-  if (ledgerSearchInput) {
-    ledgerSearchInput.addEventListener('input', () => renderLedger());
-  }
-
-  const ledgerSortSelect = document.getElementById('ledgerSortSelect');
-  if (ledgerSortSelect) {
-    ledgerSortSelect.addEventListener('change', (e) => {
-      activeLedgerSort = e.target.value;
+  if (ledgerSearchField) {
+    ledgerSearchField.addEventListener('change', (e) => {
+      activeLedgerSearchField = e.target.value || 'all';
       renderLedger();
     });
   }
 
-  document.querySelectorAll('.ledger-quick-filters .filter-pill').forEach(pill => {
-    pill.addEventListener('click', (e) => {
-      document.querySelectorAll('.ledger-quick-filters .filter-pill').forEach(p => p.classList.remove('active'));
-      pill.classList.add('active');
-      activeLedgerFilter = pill.getAttribute('data-filter') || 'all';
+  if (ledgerSearchInput) {
+    ledgerSearchInput.addEventListener('input', () => {
+      if (btnClearLedgerSearch) {
+        btnClearLedgerSearch.classList.toggle('hidden', !ledgerSearchInput.value.trim());
+      }
+      if (ledgerSearchTimer) clearTimeout(ledgerSearchTimer);
+      ledgerSearchTimer = setTimeout(() => renderLedger(), 150);
+    });
+  }
+
+  if (btnClearLedgerSearch) {
+    btnClearLedgerSearch.addEventListener('click', () => {
+      if (ledgerSearchInput) ledgerSearchInput.value = '';
+      renderLedger();
+      ledgerSearchInput?.focus();
+    });
+  }
+
+  if (ledgerSortSelect) {
+    ledgerSortSelect.addEventListener('change', (e) => {
+      activeLedgerSort = e.target.value || 'newest';
+      renderLedger();
+    });
+  }
+
+  if (ledgerTotalModeSelect) {
+    ledgerTotalModeSelect.addEventListener('change', (e) => {
+      activeLedgerTotalMode = e.target.value === 'paid' ? 'paid' : 'non-void';
+      localStorage.setItem(LEDGER_TOTAL_MODE_KEY, activeLedgerTotalMode);
+      renderLedger();
+    });
+  }
+
+  document.querySelectorAll('.ledger-quick-filters .filter-pill[data-period]').forEach(pill => {
+    pill.addEventListener('click', () => {
+      activeLedgerPeriod = pill.getAttribute('data-period') || 'all';
+      if (activeLedgerPeriod === 'range') {
+        ensureDefaultDateRange();
+      }
       renderLedger();
       if (navigator.vibrate) navigator.vibrate(5);
     });
   });
 
+  document.querySelectorAll('.ledger-quick-filters .filter-pill[data-status]').forEach(pill => {
+    pill.addEventListener('click', () => {
+      const targetStatus = pill.getAttribute('data-status') || 'all';
+      activeLedgerStatus = (activeLedgerStatus === targetStatus && targetStatus !== 'all') ? 'all' : targetStatus;
+      renderLedger();
+      if (navigator.vibrate) navigator.vibrate(5);
+    });
+  });
+
+  if (btnLedgerAmountFilter) {
+    btnLedgerAmountFilter.addEventListener('click', () => {
+      isAmountFilterOpen = !isAmountFilterOpen;
+      if (!isAmountFilterOpen && getLedgerAmountRange().active) {
+        if (ledgerMinAmount) ledgerMinAmount.value = '';
+        if (ledgerMaxAmount) ledgerMaxAmount.value = '';
+      }
+      renderLedger();
+      if (isAmountFilterOpen && ledgerMinAmount) {
+        setTimeout(() => ledgerMinAmount.focus(), 10);
+      }
+      if (navigator.vibrate) navigator.vibrate(5);
+    });
+  }
+
+  [ledgerMinAmount, ledgerMaxAmount].forEach(amtInput => {
+    if (!amtInput) return;
+    amtInput.addEventListener('input', () => {
+      if (ledgerSearchTimer) clearTimeout(ledgerSearchTimer);
+      ledgerSearchTimer = setTimeout(() => renderLedger(), 150);
+    });
+  });
+
+  if (btnLedgerScopeToggle) {
+    btnLedgerScopeToggle.addEventListener('click', () => {
+      activeLedgerScope = activeLedgerScope === 'all' ? 'current' : 'all';
+      renderLedger();
+      if (navigator.vibrate) navigator.vibrate(5);
+    });
+  }
+
+  [ledgerDateFrom, ledgerDateTo].forEach(dateInput => {
+    if (!dateInput) return;
+    dateInput.addEventListener('change', () => {
+      activeLedgerPeriod = 'range';
+      renderLedger();
+    });
+  });
+
+  if (btnResetLedgerFilters) {
+    btnResetLedgerFilters.addEventListener('click', () => {
+      resetLedgerControls();
+      renderLedger();
+    });
+  }
+
   if (btnClearAllLedger) {
     btnClearAllLedger.addEventListener('click', () => {
+      if (!(platformState.ledger || []).length) {
+        showToast('⚠ Ledger is already empty.');
+        return;
+      }
       if (confirm('Are you sure you want to completely erase your historical invoice ledger?')) {
         platformState.ledger = [];
+        editingLedgerId = null;
+        lastDeletedLedgerEntry = null;
         savePlatformState();
         renderLedger();
       }
@@ -2100,6 +2779,82 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  const exportLedgerToCsv = (logs, filenamePrefix = 'PayQR_Accounting_Ledger') => {
+    if (!logs || logs.length === 0) {
+      showToast('⚠ No matching invoices to export.');
+      return;
+    }
+
+    const csvCell = (value) => {
+      let text = String(value ?? '');
+      // Prevent spreadsheet applications from treating imported text as a formula.
+      if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+      return `"${text.replace(/"/g, '""')}"`;
+    };
+
+    const headers = [
+      'Invoice No.',
+      'Invoice ID',
+      'Date (YYYY-MM-DD)',
+      'Time',
+      'Status',
+      'Profile Name',
+      'Payee Name',
+      'UPI ID',
+      'Customer Name',
+      'Note',
+      'Itemized Summary',
+      'Base Amount (INR)',
+      'Delivery Fee (INR)',
+      'Round Up (INR)',
+      'Grand Total (INR)'
+    ];
+
+    const rows = logs.map(entry => {
+      const dt = new Date(entry.timestamp);
+      const localDate = formatLocalDateKey(dt);
+      const localTime = Number.isNaN(dt.getTime())
+        ? ''
+        : dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false });
+      const statusText = normalizeLedgerStatus(entry.status, 'paid').toUpperCase();
+      return [
+        csvCell(entry.invoiceNumber || ''),
+        csvCell(entry.id),
+        csvCell(localDate),
+        csvCell(localTime),
+        csvCell(statusText),
+        csvCell(entry.profileName),
+        csvCell(entry.payeeName),
+        csvCell(entry.upiId),
+        csvCell(entry.customerName || ''),
+        csvCell(entry.note),
+        csvCell(entry.items?.length ? formatItemsSummary(entry.items) : 'Lump Sum'),
+        roundToTwo(safeAmount(entry.baseAmount, safeAmount(entry.amount))).toFixed(2),
+        roundToTwo(safeAmount(entry.deliveryFee, 0)).toFixed(2),
+        roundToTwo(safeAmount(entry.roundUpDelta, 0)).toFixed(2),
+        roundToTwo(safeAmount(entry.amount)).toFixed(2)
+      ];
+    });
+
+    const csvContent = "\uFEFF" + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${filenamePrefix}_${formatLocalDateKey(new Date())}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+    showToast(`📈 Exported ${logs.length} invoice${logs.length === 1 ? '' : 's'} to CSV!`);
+  };
+
+  if (btnLedgerExportCsv) {
+    btnLedgerExportCsv.addEventListener('click', () => {
+      const isFiltered = hasActiveLedgerFilter();
+      const logsToExport = isFiltered ? lastFilteredLedgerLogs : (platformState.ledger || []);
+      exportLedgerToCsv(logsToExport, isFiltered ? 'PayQR_Filtered_Ledger' : 'PayQR_Accounting_Ledger');
+    });
+  }
+
   if (btnExportCsv) {
     btnExportCsv.addEventListener('click', () => {
       const logs = platformState.ledger || [];
@@ -2107,39 +2862,7 @@ document.addEventListener('DOMContentLoaded', () => {
         showToast('⚠ No invoices logged in the ledger yet.');
         return;
       }
-
-      const csvCell = (value) => {
-        let text = String(value ?? '');
-        // Prevent spreadsheet applications from treating imported text as a formula.
-        if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-        return `"${text.replace(/"/g, '""')}"`;
-      };
-
-      const headers = ['Invoice ID', 'Date & Time', 'Profile Name', 'Payee Name', 'UPI ID', 'Customer Name', 'Note', 'Itemized Summary', 'Base Amount (INR)', 'Delivery Fee (INR)', 'Round Up (INR)', 'Grand Total (INR)'];
-      const rows = logs.map(entry => [
-        csvCell(entry.id),
-        csvCell(new Date(entry.timestamp).toLocaleString('en-IN')),
-        csvCell(entry.profileName),
-        csvCell(entry.payeeName),
-        csvCell(entry.upiId),
-        csvCell(entry.customerName || ''),
-        csvCell(entry.note),
-        csvCell(entry.items?.length ? formatItemsSummary(entry.items) : 'Lump Sum'),
-        safeAmount(entry.baseAmount, safeAmount(entry.amount)),
-        safeAmount(entry.deliveryFee, 0),
-        safeAmount(entry.roundUpDelta, 0),
-        safeAmount(entry.amount)
-      ]);
-
-      const csvContent = "\uFEFF" + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
-      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `PayQR_Accounting_Ledger_${new Date().toISOString().split('T')[0]}.csv`;
-      link.click();
-      URL.revokeObjectURL(url);
-      showToast('📈 Accounting ledger CSV exported!');
+      exportLedgerToCsv(logs, 'PayQR_Accounting_Ledger');
     });
   }
 
@@ -2342,6 +3065,9 @@ document.addEventListener('DOMContentLoaded', () => {
   // Initialize Studio
   // ============================================
 
+  if (itemizedRows.length === 0) {
+    addItemRow();
+  }
   loadPlatformState();
   handleHashRouting();
 });
