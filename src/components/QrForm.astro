@@ -144,6 +144,37 @@ import AccountBanner from './AccountBanner.astro';
         <strong id="breakdownTotalText">₹0</strong>
       </div>
     </div>
+
+    <div class="adjustment-divider" aria-hidden="true"></div>
+
+    <div class="adjustment-row">
+      <label class="switch-label" for="toggleQrEnabled">
+        <input type="checkbox" id="toggleQrEnabled" class="switch-input" checked>
+        <span class="switch-slider"></span>
+        <span class="switch-text">📲 Create &amp; Share QR Code</span>
+      </label>
+      <span id="qrModeHintBadge" class="qr-mode-hint-badge hidden">UPI ID Only</span>
+    </div>
+
+    <div id="highAmountNotice" class="high-amount-notice hidden" role="region" aria-label="Payment options for bills over ₹2,000">
+      <div class="high-amount-notice-header">
+        <p class="high-amount-title">⚠️ Bill exceeds ₹2,000 gallery QR limit</p>
+        <p class="high-amount-desc">UPI apps cap saved QR images at ₹2,000. Auto-switched to <strong>UPI ID Only</strong> so your customer can pay directly.</p>
+      </div>
+      <div class="mode-segmented-group" role="group" aria-label="Payment mode for bills over ₹2,000">
+        <button type="button" class="mode-seg-btn active" data-high-mode="upi-only" aria-pressed="true">UPI ID Only</button>
+        <button type="button" class="mode-seg-btn" data-high-mode="split" aria-pressed="false">Split &lt; ₹2k</button>
+        <button type="button" class="mode-seg-btn" data-high-mode="qr" aria-pressed="false">Force QR</button>
+      </div>
+      <div id="splitCapRow" class="split-cap-row hidden">
+        <span class="split-cap-label">Max per part:</span>
+        <div class="split-cap-buttons" role="group" aria-label="Maximum amount per split part">
+          <button type="button" class="split-cap-btn active" data-split-cap="1999" aria-pressed="true">₹1,999 (Safe)</button>
+          <button type="button" class="split-cap-btn" data-split-cap="2000" aria-pressed="false">₹2,000 (Max)</button>
+        </div>
+      </div>
+      <p id="highAmountSplitHint" class="high-amount-split-hint hidden"></p>
+    </div>
   </div>
 
   <!-- Hidden checkbox preserving state saving compatibility -->
@@ -159,6 +190,6 @@ import AccountBanner from './AccountBanner.astro';
       <rect x="16" y="12" width="2" height="6" rx="0.5" fill="currentColor"/>
       <rect x="12" y="16" width="6" height="2" rx="0.5" fill="currentColor"/>
     </svg>
-    <span id="generateBtnText">Generate QR & Placard</span>
+    <span id="generateBtnText">Generate QR &amp; Placard</span>
   </button>
 </form>
