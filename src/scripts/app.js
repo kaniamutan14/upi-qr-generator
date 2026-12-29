@@ -1,5 +1,15 @@
 import QRCodeStyling from 'qr-code-styling';
 import { registerSW } from 'virtual:pwa-register';
+import {
+  UPI_GALLERY_LIMIT,
+  roundToTwo,
+  formatInr,
+  parseInvoiceSeq,
+  normalizePaymentMode,
+  normalizeSplitCap,
+  resolvePaymentMode,
+  computeSplitPlan
+} from './billingUtils.js';
 
 if ('serviceWorker' in navigator && window.location.protocol !== 'file:') {
   registerSW({ immediate: true });
@@ -25,6 +35,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const generateBtnText = document.getElementById('generateBtnText');
   const qrForm = document.getElementById('qrForm');
   const qrSection = document.getElementById('qrSection');
+  const qrSingleView = document.getElementById('qrSingleView');
+  const qrHighAmountBanner = document.getElementById('qrHighAmountBanner');
   const qrContainer = document.getElementById('qrContainer');
   const qrInner = document.getElementById('qrInner');
   const qrNameLabel = document.getElementById('qrNameLabel');
@@ -37,6 +49,25 @@ document.addEventListener('DOMContentLoaded', () => {
   const downloadBtn = document.getElementById('downloadBtn');
   const downloadBtnText = document.getElementById('downloadBtnText');
   const saveProfileCheck = document.getElementById('saveProfileCheck');
+
+  // ---- DOM References: UPI ID Only & Split Plan Views ----
+  const upiOnlyView = document.getElementById('upiOnlyView');
+  const upiOnlyAutoBadge = document.getElementById('upiOnlyAutoBadge');
+  const upiOnlyName = document.getElementById('upiOnlyName');
+  const upiOnlyAmount = document.getElementById('upiOnlyAmount');
+  const upiOnlyNote = document.getElementById('upiOnlyNote');
+  const upiOnlyIdValue = document.getElementById('upiOnlyIdValue');
+  const copyUpiIdBtn = document.getElementById('copyUpiIdBtn');
+  const upiOnlyMessagePreview = document.getElementById('upiOnlyMessagePreview');
+  const upiOnlyWhatsappBtn = document.getElementById('upiOnlyWhatsappBtn');
+  const copyUpiAmountBtn = document.getElementById('copyUpiAmountBtn');
+  const copyUpiMessageBtn = document.getElementById('copyUpiMessageBtn');
+
+  const splitPlanView = document.getElementById('splitPlanView');
+  const splitSummaryCapBadge = document.getElementById('splitSummaryCapBadge');
+  const splitSummaryMeta = document.getElementById('splitSummaryMeta');
+  const copySplitSummaryBtn = document.getElementById('copySplitSummaryBtn');
+  const splitPartsContainer = document.getElementById('splitPartsContainer');
 
   // ---- DOM References: Top Navigation & Switcher ----
   const btnOpenLedger = document.getElementById('btnOpenLedger');
@@ -52,7 +83,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const autocompleteMenu = document.getElementById('autocompleteMenu');
   const autocompleteList = document.getElementById('autocompleteList');
 
-  // ---- DOM References: Bill Adjustments (Delivery Fee & Round Up) ----
+  // ---- DOM References: Bill Adjustments & QR Mode Controls ----
   const toggleDeliveryFee = document.getElementById('toggleDeliveryFee');
   const deliveryFeeInputWrapper = document.getElementById('deliveryFeeInputWrapper');
   const deliveryFeeInput = document.getElementById('deliveryFeeInput');
@@ -65,6 +96,11 @@ document.addEventListener('DOMContentLoaded', () => {
   const breakdownRoundUpRow = document.getElementById('breakdownRoundUpRow');
   const breakdownRoundUpText = document.getElementById('breakdownRoundUpText');
   const breakdownTotalText = document.getElementById('breakdownTotalText');
+  const toggleQrEnabled = document.getElementById('toggleQrEnabled');
+  const qrModeHintBadge = document.getElementById('qrModeHintBadge');
+  const highAmountNotice = document.getElementById('highAmountNotice');
+  const splitCapRow = document.getElementById('splitCapRow');
+  const highAmountSplitHint = document.getElementById('highAmountSplitHint');
 
   // ---- DOM References: Modals & Dialogs ----
   const onboardingModal = document.getElementById('onboardingModal');
@@ -128,17 +164,24 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnUploadJson = document.getElementById('btnUploadJson');
   const btnExportCsv = document.getElementById('btnExportCsv');
 
-  // ---- State Machine ----
-  let currentQR = null;
-  let currentData = { items: [] };
-  let itemizedRows = []; // Array of { id, name, qty, price }
-  let activeAutocompleteRowId = null;
-
   // ---- Constants ----
   const STATE_KEY = 'payqr_platform_state';
   const LEGACY_KEY = 'payqr_profile';
+  const QR_ENABLED_KEY = 'payqr_qr_enabled';
+  const SPLIT_CAP_KEY = 'payqr_split_cap';
   const UPI_REGEX = /^[\w.\-]+@[\w.\-]+$/;
   const MAX_LEDGER_ENTRIES = 350;
+
+  // ---- State Machine ----
+  let currentQR = null;
+  let currentData = { items: [], paymentMode: 'qr', splitParts: [], splitCap: 1999 };
+  let currentOutputMode = 'qr';
+  let currentSplitInstances = [];
+  let activeLedgerEntryId = null;
+  let highAmountModeOverride = null; // null | 'upi-only' | 'split' | 'qr' (per-bill only)
+  let activeSplitCap = normalizeSplitCap(localStorage.getItem(SPLIT_CAP_KEY));
+  let itemizedRows = []; // Array of { id, name, qty, price }
+  let activeAutocompleteRowId = null;
 
   const escapeHTML = (value) => String(value ?? '').replace(/[&<>"']/g, char => ({
     '&': '&amp;',
@@ -151,17 +194,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const safeText = (value, fallback = '', maxLength = 500) => {
     if (typeof value !== 'string') return fallback;
     return value.slice(0, maxLength);
-  };
-
-  const roundToTwo = (value) => Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
-
-  const formatInr = (value) => {
-    const num = roundToTwo(value);
-    const hasFraction = Math.round(num * 100) % 100 !== 0;
-    return num.toLocaleString('en-IN', {
-      minimumFractionDigits: hasFraction ? 2 : 0,
-      maximumFractionDigits: 2
-    });
   };
 
   /** Format itemized rows with 1-based sequential serial numbers for Ledger & CSV display. */
@@ -192,11 +224,6 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   const formatInvoiceNumber = (seq) => `INV-${String(Math.max(1, Math.floor(Number(seq) || 1))).padStart(4, '0')}`;
-
-  const parseInvoiceSeq = (invNumber) => {
-    const match = String(invNumber || '').trim().match(/^INV-(d+)$/i);
-    return match ? parseInt(match[1], 10) : 0;
-  };
 
   const normalizeLedgerStatus = (status, fallback = 'paid') => {
     return ['paid', 'pending', 'void'].includes(status) ? status : fallback;
@@ -270,6 +297,23 @@ document.addEventListener('DOMContentLoaded', () => {
         price: safeAmount(item?.price)
       }));
       const rawInvNum = safeText(entry?.invoiceNumber, '', 32).trim().toUpperCase();
+      const paymentMode = normalizePaymentMode(entry?.paymentMode, 'qr');
+      const splitCap = paymentMode === 'split' ? normalizeSplitCap(entry?.splitCap) : null;
+      const splitParts = paymentMode === 'split' && Array.isArray(entry?.splitParts)
+        ? entry.splitParts.slice(0, 250).map((part, pIdx) => ({
+            partNumber: Math.max(1, Math.floor(Number(part?.partNumber || pIdx + 1))),
+            totalParts: Math.max(1, Math.floor(Number(part?.totalParts || entry.splitParts.length))),
+            amount: safeAmount(part?.amount),
+            deliveryFee: safeAmount(part?.deliveryFee, 0),
+            roundUpDelta: safeAmount(part?.roundUpDelta, 0),
+            items: (Array.isArray(part?.items) ? part.items : []).slice(0, 100).map(it => ({
+              name: safeText(it?.name, 'Item', 120).trim() || 'Item',
+              qty: Math.max(0.001, safeAmount(it?.qty, 1)),
+              price: safeAmount(it?.price),
+              ...(it?.isSplitShare ? { isSplitShare: true, shareAmount: safeAmount(it?.shareAmount, safeAmount(it?.price)) } : {})
+            }))
+          }))
+        : [];
       return {
         id: safeText(entry?.id, `inv_restored_${index}`, 120),
         invoiceNumber: /^INV-\d+$/i.test(rawInvNum) ? rawInvNum : '',
@@ -286,6 +330,9 @@ document.addEventListener('DOMContentLoaded', () => {
         amount: safeAmount(entry?.amount),
         customerName: safeText(entry?.customerName, '', 120).trim(),
         note: safeText(entry?.note, '', 500),
+        paymentMode,
+        splitCap,
+        splitParts,
         items
       };
     });
@@ -1118,6 +1165,34 @@ document.addEventListener('DOMContentLoaded', () => {
     };
   };
 
+  const getActiveItems = () => itemizedRows
+    .filter(r => r.name.trim() || r.price > 0)
+    .map(r => ({ name: r.name.trim() || 'Item', qty: r.qty || 1, price: r.price || 0 }));
+
+  const getCurrentEffectiveMode = (calc = getBillCalculation()) => {
+    const qrPrefEnabled = toggleQrEnabled ? toggleQrEnabled.checked : (localStorage.getItem(QR_ENABLED_KEY) !== 'false');
+    return resolvePaymentMode({
+      finalTotal: calc.finalTotal,
+      qrPrefEnabled,
+      highAmountOverride: highAmountModeOverride
+    });
+  };
+
+  const getGenerateButtonDefaultLabel = (mode = getCurrentEffectiveMode()) => {
+    if (mode === 'upi-only') return 'Create UPI Payment Message';
+    if (mode === 'split') return 'Generate Split QR Plan';
+    return 'Generate QR & Placard';
+  };
+
+  const syncSplitCapButtonsUI = () => {
+    document.querySelectorAll('[data-split-cap], [data-split-view-cap]').forEach(btn => {
+      const btnCap = Number(btn.getAttribute('data-split-cap') || btn.getAttribute('data-split-view-cap'));
+      const isActive = btnCap === activeSplitCap;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    });
+  };
+
   const updateBillSummaryUI = () => {
     const calc = getBillCalculation();
 
@@ -1150,6 +1225,61 @@ document.addEventListener('DOMContentLoaded', () => {
         breakdownRoundUpText.textContent = `+₹${calc.roundUpDelta.toFixed(2)}`;
       }
       if (breakdownTotalText) breakdownTotalText.textContent = `₹${formatInr(calc.finalTotal)}`;
+    }
+
+    // Reset per-bill override when amount drops back within the ₹2,000 gallery QR cap
+    const isHighAmount = calc.finalTotal > UPI_GALLERY_LIMIT;
+    if (!isHighAmount && highAmountModeOverride !== null) {
+      highAmountModeOverride = null;
+    }
+
+    const effectiveMode = getCurrentEffectiveMode(calc);
+
+    if (highAmountNotice) {
+      highAmountNotice.classList.toggle('hidden', !isHighAmount);
+      if (isHighAmount) {
+        highAmountNotice.querySelectorAll('.mode-seg-btn[data-high-mode]').forEach(btn => {
+          const isActive = btn.getAttribute('data-high-mode') === effectiveMode;
+          btn.classList.toggle('active', isActive);
+          btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+        });
+        if (splitCapRow) {
+          splitCapRow.classList.toggle('hidden', effectiveMode !== 'split');
+        }
+        syncSplitCapButtonsUI();
+        if (highAmountSplitHint) {
+          if (effectiveMode === 'split') {
+            const previewParts = computeSplitPlan(calc, getActiveItems(), activeSplitCap);
+            highAmountSplitHint.textContent = `→ Will split ₹${formatInr(calc.finalTotal)} into ${previewParts.length} QR payment${previewParts.length === 1 ? '' : 's'} (≤ ₹${formatInr(activeSplitCap)} each)`;
+            highAmountSplitHint.classList.remove('hidden');
+          } else if (effectiveMode === 'qr') {
+            highAmountSplitHint.textContent = '→ Single QR enabled. Ask customer to scan live with camera (gallery upload stops at ₹2,000).';
+            highAmountSplitHint.classList.remove('hidden');
+          } else {
+            highAmountSplitHint.textContent = '';
+            highAmountSplitHint.classList.add('hidden');
+          }
+        }
+      }
+    }
+
+    if (qrModeHintBadge) {
+      if (effectiveMode === 'upi-only') {
+        qrModeHintBadge.textContent = isHighAmount ? 'Auto: UPI ID' : 'UPI ID Only';
+        qrModeHintBadge.className = `qr-mode-hint-badge${isHighAmount ? ' qr-mode-hint-badge--warn' : ''}`;
+      } else if (effectiveMode === 'split') {
+        qrModeHintBadge.textContent = `Split ≤ ₹${formatInr(activeSplitCap)}`;
+        qrModeHintBadge.className = 'qr-mode-hint-badge qr-mode-hint-badge--split';
+      } else if (isHighAmount) {
+        qrModeHintBadge.textContent = 'Live Scan QR';
+        qrModeHintBadge.className = 'qr-mode-hint-badge qr-mode-hint-badge--warn';
+      } else {
+        qrModeHintBadge.className = 'qr-mode-hint-badge hidden';
+      }
+    }
+
+    if (generateBtnText && generateBtn && !generateBtn.classList.contains('loading') && !generateBtn.classList.contains('success')) {
+      generateBtnText.textContent = getGenerateButtonDefaultLabel(effectiveMode);
     }
   };
 
@@ -1498,58 +1628,187 @@ document.addEventListener('DOMContentLoaded', () => {
     if (idx !== -1) platformState.profiles[idx].customers = prof.customers;
   };
 
-  /** Render QR & placard UI for either a newly generated bill or an existing ledger entry (never logs or exposes customerName). */
-  const renderQRPlacard = (payload, options = {}) => {
-    const {
-      name,
-      upiId,
-      baseAmount = 0,
-      deliveryFee = 0,
-      roundUpEnabled = false,
-      roundUpDelta = 0,
-      amount = '',
-      note = '',
-      items = [],
-      themeColor = '#00B86B',
-      logoDataUri = null
-    } = payload;
+  // ============================================
+  // Accessible Copy-to-Clipboard Utility
+  // (follows Modern Web Guidance copy-button pattern)
+  // ============================================
+  const copyTimers = new WeakMap();
+  let lastCopyAnnouncement = '';
 
+  const legacyCopy = (text) => {
+    const previousFocus = document.activeElement;
+    const field = Object.assign(document.createElement('textarea'), { value: text });
+    field.setAttribute('readonly', '');
+    field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0';
+    document.body.append(field);
+    field.select();
+    try {
+      return document.execCommand('copy');
+    } finally {
+      field.remove();
+      previousFocus?.focus?.({ preventScroll: true });
+    }
+  };
+
+  const reportCopyResult = (buttonEl, ok, okLabel = 'Copied', failLabel = 'Copy failed') => {
+    if (!buttonEl) return;
+    const tip = buttonEl.nextElementSibling && buttonEl.nextElementSibling.matches('.copy-tip')
+      ? buttonEl.nextElementSibling
+      : null;
+    clearTimeout(copyTimers.get(buttonEl));
+    buttonEl.removeAttribute('data-copied');
+    buttonEl.removeAttribute('data-failed');
+
+    let message = ok ? okLabel : failLabel;
+    if (message === lastCopyAnnouncement) message += '\u00A0';
+    lastCopyAnnouncement = message;
+
+    if (tip) tip.textContent = '';
+    void buttonEl.offsetWidth;
+    buttonEl.setAttribute(ok ? 'data-copied' : 'data-failed', '');
+    if (tip) {
+      requestAnimationFrame(() => { tip.textContent = message; });
+    }
+    copyTimers.set(buttonEl, setTimeout(() => {
+      buttonEl.removeAttribute('data-copied');
+      buttonEl.removeAttribute('data-failed');
+      if (tip) tip.textContent = '';
+    }, 2000));
+  };
+
+  const copyTextWithFeedback = async (text, buttonEl, okLabel = 'Copied') => {
+    const cleanText = String(text ?? '').trim();
+    if (!cleanText) return false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(cleanText);
+      } else if (!legacyCopy(cleanText)) {
+        throw new Error('Copy failed');
+      }
+      reportCopyResult(buttonEl, true, okLabel);
+      navigator.vibrate?.(10);
+      return true;
+    } catch {
+      const ok = legacyCopy(cleanText);
+      reportCopyResult(buttonEl, ok, okLabel, 'Copy failed');
+      return ok;
+    }
+  };
+
+  // ============================================
+  // Shared UPI URL, QR & WhatsApp Message Builders
+  // ============================================
+
+  const buildUpiUrl = ({ upiId, name, amount = 0, note = '' }) => {
     const numericAmount = parseFloat(amount || 0);
     const hasFixedAmount = Number.isFinite(numericAmount) && numericAmount > 0;
+    let url = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(name)}&cu=INR`;
+    if (hasFixedAmount) url += `&am=${numericAmount.toFixed(2)}`;
+    if (note) url += `&tn=${encodeURIComponent(note)}`;
+    return url;
+  };
 
-    // Build customer-facing UPI URL (never includes internal customerName)
-    let upiUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(name)}&cu=INR`;
-    if (hasFixedAmount) {
-      upiUrl += `&am=${numericAmount.toFixed(2)}`;
+  const shouldIncludeWaInstructions = () => {
+    return toggleWaInstructions
+      ? toggleWaInstructions.checked
+      : (localStorage.getItem('upi_wa_include_instructions') !== 'false');
+  };
+
+  const buildQrInstructionsBlock = () => {
+    if (!shouldIncludeWaInstructions()) return '';
+    return `\n\n📲 *How to Pay from This Phone:*\n\n*Method 1: Direct Share (Fastest)* ⚡\n1️⃣ Tap the image above for full screen.\n2️⃣ Tap the three dots (⠇) at the top right.\n3️⃣ Tap 'Share' from the menu.\n4️⃣ Select your preferred UPI app (GPay, PhonePe, Paytm, etc.) to pay!\n\n*Method 2: Scan via Gallery* 🖼️\n1️⃣ Save/download this picture to your Gallery.\n2️⃣ Open your preferred UPI app (GPay / PhonePe / Paytm / BHIM).\n3️⃣ Tap 'Scan QR' on the home screen.\n4️⃣ Tap the 'Gallery' / 'Upload from Photos' icon and select this picture!`;
+  };
+
+  const buildUpiOnlyInstructionsBlock = (amountText) => {
+    if (!shouldIncludeWaInstructions()) return '';
+    const amountStep = amountText && amountText !== 'any amount' ? `Enter *${amountText}* and complete payment.` : 'Enter the amount and complete payment.';
+    return `\n\n📲 *How to Pay via UPI ID:*\n1️⃣ Copy the UPI ID above.\n2️⃣ Open GPay, PhonePe, Paytm or BHIM.\n3️⃣ Tap *Pay UPI ID / Send to UPI ID* and paste it.\n4️⃣ Confirm payee name, then ${amountStep}`;
+  };
+
+  const formatSplitItemLine = (item, idx) => {
+    if (item.isSplitShare) {
+      return `${idx + 1}. ${item.name} = ₹${formatInr(item.shareAmount ?? item.price)}`;
     }
-    if (note) {
-      upiUrl += `&tn=${encodeURIComponent(note)}`;
+    return `${idx + 1}. ${item.qty}x ${item.name} (@ ₹${formatInr(item.price)}) = ₹${formatInr(roundToTwo(item.qty * item.price))}`;
+  };
+
+  const buildItemsBlock = ({ baseAmount = 0, deliveryFee = 0, roundUpDelta = 0, amount = 0, items = [] }, heading = 'Bill Summary') => {
+    const hasDelivery = Number(deliveryFee || 0) > 0;
+    const hasRoundUp = Number(roundUpDelta || 0) > 0;
+    const hasAdjustments = hasDelivery || hasRoundUp;
+
+    if (items && items.length > 0) {
+      const itemLines = items.map((i, idx) => formatSplitItemLine(i, idx)).join('\n');
+      const adjustmentLines = hasAdjustments
+        ? `\n• Subtotal: ₹${formatInr(baseAmount || 0)}` +
+          (hasDelivery ? `\n• 🚚 Delivery Fee: ₹${formatInr(deliveryFee)}` : '') +
+          (hasRoundUp ? `\n• 🪙 Round Up: +₹${Number(roundUpDelta).toFixed(2)}` : '')
+        : '';
+      return `\n\n📋 *${heading === 'Bill Summary' ? 'Itemized Bill Summary' : heading}:*\n${itemLines}${adjustmentLines}` +
+        `\n-----------------------------\n*Grand Total: ₹${formatInr(amount || 0)}*`;
     }
-
-    currentData = {
-      name,
-      upiId,
-      baseAmount,
-      deliveryFee,
-      roundUpEnabled,
-      roundUpDelta,
-      amount: hasFixedAmount ? String(roundToTwo(numericAmount)) : '',
-      note,
-      upiUrl,
-      themeColor: safeThemeColor(themeColor),
-      items: Array.isArray(items) ? items : []
-    };
-
-    if (options.showButtonFeedback && generateBtn && generateBtnText) {
-      generateBtn.classList.add('loading');
-      generateBtnText.textContent = 'Generating Placard...';
+    if (hasAdjustments) {
+      return `\n\n📋 *${heading}:*\n• Bill Amount: ₹${formatInr(baseAmount || 0)}` +
+        (hasDelivery ? `\n• 🚚 Delivery Fee: ₹${formatInr(deliveryFee)}` : '') +
+        (hasRoundUp ? `\n• 🪙 Round Up: +₹${Number(roundUpDelta).toFixed(2)}` : '') +
+        `\n-----------------------------\n*Grand Total: ₹${formatInr(amount || 0)}*`;
     }
-    qrInner.innerHTML = '';
+    return '';
+  };
 
+  /** Build customer-facing text-only UPI payment message (NEVER includes customerName). */
+  const buildUpiOnlyMessage = (data) => {
+    const { name, upiId, amount, note } = data;
+    const hasFixed = parseFloat(amount || 0) > 0;
+    const amountText = hasFixed ? `₹${formatInr(amount)}` : 'any amount';
+    const noteText = note && note.trim() ? `\n📝 *Note:* ${note.trim()}` : '';
+    const itemsBlock = buildItemsBlock(data);
+    const instructionBlock = buildUpiOnlyInstructionsBlock(amountText);
+    return `💰 Pay ${amountText} to ${name}\nUPI ID: ${upiId}${noteText}${itemsBlock}${instructionBlock}`;
+  };
+
+  /** Build customer-facing split summary overview (NEVER includes customerName). */
+  const buildSplitSummaryMessage = (data) => {
+    const { name, upiId, amount, note, splitParts = [], splitCap = 1999 } = data;
+    const noteText = note && note.trim() ? `\n📝 *Note:* ${note.trim()}` : '';
+    const partLines = splitParts.map(part => {
+      const descParts = [];
+      if (part.items && part.items.length > 0) {
+        descParts.push(part.items.map(i => i.isSplitShare ? i.name : `${i.qty}x ${i.name}`).join(', '));
+      }
+      if ((part.deliveryFee || 0) > 0) descParts.push(`Delivery ₹${formatInr(part.deliveryFee)}`);
+      if ((part.roundUpDelta || 0) > 0) descParts.push(`Round Up +₹${Number(part.roundUpDelta).toFixed(2)}`);
+      const detail = descParts.length > 0 ? ` — ${descParts.join(' + ')}` : '';
+      return `• *Part ${part.partNumber}/${part.totalParts}:* ₹${formatInr(part.amount)}${detail}`;
+    }).join('\n');
+
+    return `✂️ *Split Payment Plan (${splitParts.length} parts, ≤ ₹${formatInr(splitCap)} each)*\n` +
+      `💰 Total: ₹${formatInr(amount || 0)} to ${name}\n` +
+      `UPI ID: ${upiId}${noteText}\n\n${partLines}\n\n` +
+      `I will share each QR code one by one so every payment works smoothly in your UPI app.`;
+  };
+
+  /** Build customer-facing WhatsApp message for one split QR part (NEVER includes customerName). */
+  const buildSplitPartMessage = (data, part) => {
+    const { name, note } = data;
+    const noteText = note && note.trim() ? `\n📝 *Note:* ${note.trim()}` : '';
+    const lines = [];
+    if (part.items && part.items.length > 0) {
+      part.items.forEach((it, idx) => lines.push(formatSplitItemLine(it, idx)));
+    }
+    if ((part.deliveryFee || 0) > 0) lines.push(`• 🚚 Delivery Fee: ₹${formatInr(part.deliveryFee)}`);
+    if ((part.roundUpDelta || 0) > 0) lines.push(`• 🪙 Round Up: +₹${Number(part.roundUpDelta).toFixed(2)}`);
+    const detailBlock = lines.length > 0
+      ? `\n\n📋 *Included in Part ${part.partNumber}/${part.totalParts}:*\n${lines.join('\n')}`
+      : '';
+    const instructionBlock = buildQrInstructionsBlock();
+    return `💰 *Part ${part.partNumber} of ${part.totalParts}* — Pay ₹${formatInr(part.amount)} to ${name}${noteText}${detailBlock}\n\n(Total Bill: ₹${formatInr(data.amount || 0)})${instructionBlock}`;
+  };
+
+  const createStyledQR = (upiUrl, themeColor, logoDataUri) => {
     const themeCol = safeThemeColor(themeColor);
     const logoUri = safeLogoDataUri(logoDataUri);
-
-    currentQR = new QRCodeStyling({
+    return new QRCodeStyling({
       width: 260,
       height: 260,
       type: 'canvas',
@@ -1579,162 +1838,58 @@ document.addEventListener('DOMContentLoaded', () => {
         errorCorrectionLevel: 'Q'
       }
     });
+  };
 
-    currentQR.append(qrInner);
+  const setActiveOutputView = (mode) => {
+    currentOutputMode = mode;
+    if (qrSingleView) qrSingleView.classList.toggle('hidden', mode !== 'qr');
+    if (upiOnlyView) upiOnlyView.classList.toggle('hidden', mode !== 'upi-only');
+    if (splitPlanView) splitPlanView.classList.toggle('hidden', mode !== 'split');
+  };
 
-    qrNameLabel.textContent = name;
-    qrUpiLabel.textContent = upiId;
-
-    if (hasFixedAmount) {
-      qrCardAmount.textContent = `Amount: ₹${formatInr(numericAmount)}`;
-      qrCardAmount.classList.remove('any-amount');
-    } else {
-      qrCardAmount.textContent = 'Amount: Any Amount';
-      qrCardAmount.classList.add('any-amount');
-    }
-
-    if (note) {
-      qrCardNote.textContent = `📝 Note: ${note}`;
-      qrCardNote.style.display = 'inline-block';
-    } else {
-      qrCardNote.textContent = '';
-      qrCardNote.style.display = 'none';
-    }
-
-    qrAmountText.textContent = hasFixedAmount ? `₹${formatInr(numericAmount)}` : 'Any Amount';
-    qrPayeeText.textContent = `Pay to ${name}`;
-
+  const finishGenerateFeedback = (mode, options) => {
     const delay = options.showButtonFeedback ? 350 : 60;
     setTimeout(() => {
       qrSection.classList.add('visible');
       if (options.scroll !== false) {
         setTimeout(() => {
-          qrSection.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          qrSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }, 100);
       }
 
       if (options.showButtonFeedback && generateBtn && generateBtnText) {
         generateBtn.classList.remove('loading');
         generateBtn.classList.add('success');
-        generateBtnText.textContent = '✓ Placard Generated!';
+        generateBtnText.textContent = mode === 'upi-only'
+          ? '✓ UPI Message Ready!'
+          : (mode === 'split' ? '✓ Split QR Plan Ready!' : '✓ Placard Generated!');
 
         setTimeout(() => {
           generateBtn.classList.remove('success');
-          generateBtnText.textContent = 'Generate QR & Placard';
+          generateBtnText.textContent = getGenerateButtonDefaultLabel();
         }, 2500);
       }
     }, delay);
   };
 
-  const generateQR = () => {
-    if (!validate()) return;
-    navigator.vibrate?.(50);
-
-    const activeProf = getActiveProfile() || { themeColor: '#00B86B', label: 'Main' };
-    const name = nameInput.value.trim();
-    const upiId = upiInput.value.trim().toLowerCase();
-    const calc = getBillCalculation();
-    const amount = calc.finalTotal > 0 ? String(calc.finalTotal) : '';
-    const note = noteInput.value.trim();
-
-    const activeItems = itemizedRows
-      .filter(r => r.name.trim() || r.price > 0)
-      .map(r => ({ name: r.name.trim() || 'Item', qty: r.qty || 1, price: r.price || 0 }));
-
-    renderQRPlacard({
-      name,
-      upiId,
-      baseAmount: calc.baseSubtotal,
-      deliveryFee: calc.deliveryFee,
-      roundUpEnabled: calc.roundUpEnabled,
-      roundUpDelta: calc.roundUpDelta,
-      amount,
-      note,
-      items: activeItems,
-      themeColor: activeProf.themeColor || '#00B86B',
-      logoDataUri: activeProf.logoDataUri || null
-    }, { showButtonFeedback: true, scroll: true });
-
-    // 1. Auto-save input modifications back into active profile if checked
-    if (saveProfileCheck.checked && activeProf.id) {
-      const idx = platformState.profiles.findIndex(p => p.id === activeProf.id);
-      if (idx !== -1) {
-        platformState.profiles[idx].name = name;
-        platformState.profiles[idx].upiId = upiId;
-      }
-    }
-
-    // 2. Automatically learn / override item prices in Smart Catalog
-    if (activeProf && activeItems.length > 0) {
-      if (!activeProf.catalog) activeProf.catalog = {};
-      activeItems.forEach(item => {
-        if (item.name && item.price >= 0) {
-          activeProf.catalog[item.name] = { price: item.price, count: 1 };
-        }
-      });
-      const idx = platformState.profiles.findIndex(p => p.id === activeProf.id);
-      if (idx !== -1) platformState.profiles[idx].catalog = activeProf.catalog;
-    }
-
-    const customerName = customerNameInput ? customerNameInput.value.trim() : '';
-    if (activeProf && customerName) {
-      syncCustomerToProfile(activeProf, customerName);
-    }
-
-    // 3. Assign sequential biller invoice number & log transaction to Recent Invoices Ledger
-    const nextSeq = Math.max(
-      1,
-      Number(platformState.nextInvoiceSeq || 1),
-      (platformState.ledger || []).reduce((max, entry) => Math.max(max, parseInvoiceSeq(entry.invoiceNumber)), 0) + 1
-    );
-    platformState.nextInvoiceSeq = nextSeq + 1;
-
-    const invoiceLog = {
-      id: 'inv_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-      invoiceNumber: formatInvoiceNumber(nextSeq),
-      status: 'pending',
-      timestamp: Date.now(),
-      profileId: activeProf.id || 'unknown',
-      profileName: activeProf.label || 'Store Checkout',
-      payeeName: name,
-      upiId: upiId,
-      baseAmount: calc.baseSubtotal,
-      deliveryFee: calc.deliveryFee,
-      roundUpEnabled: calc.roundUpEnabled,
-      roundUpDelta: calc.roundUpDelta,
-      amount: calc.finalTotal > 0 ? calc.finalTotal : 0,
-      customerName: customerName,
-      note: note,
-      items: JSON.parse(JSON.stringify(activeItems))
-    };
-
-    platformState.ledger.unshift(invoiceLog);
-    // Keep ledger capped at 350 entries to preserve localStorage quota
-    if (platformState.ledger.length > MAX_LEDGER_ENTRIES) {
-      platformState.ledger.pop();
-    }
-
-    savePlatformState();
-    document.activeElement?.blur();
-  };
-
   // ============================================
-  // Composite Canvas (Placard Export)
+  // Composite Canvas (Placard Export for Single & Split QRs)
   // ============================================
 
-  const getCompositeCanvas = () => {
-    const qrCanvas = qrInner.querySelector('canvas');
+  const buildPlacardCanvas = (qrCanvas, placardData, extra = {}) => {
     if (!qrCanvas) return null;
 
     const activeProf = getActiveProfile() || {};
-    const themeCol = currentData.themeColor || activeProf.themeColor || '#00B86B';
-
-    const name = currentData.name || 'Merchant Payment';
-    const upiId = currentData.upiId || '';
-    const hasNote = Boolean(currentData.note && currentData.note.trim());
+    const themeCol = safeThemeColor(placardData.themeColor || activeProf.themeColor || '#00B86B');
+    const name = placardData.name || 'Merchant Payment';
+    const upiId = placardData.upiId || '';
+    const hasNote = Boolean(placardData.note && placardData.note.trim());
+    const partBadge = extra.partBadge || '';
+    const hasBadge = Boolean(partBadge);
 
     const totalWidth = 360;
-    const headerHeight = hasNote ? 148 : 120;
+    const badgeOffset = hasBadge ? 34 : 0;
+    const headerHeight = (hasNote ? 148 : 120) + badgeOffset;
     const qrSectionHeight = 290;
     const bottomSectionHeight = 190;
     const totalHeight = headerHeight + qrSectionHeight + bottomSectionHeight;
@@ -1750,35 +1905,48 @@ document.addEventListener('DOMContentLoaded', () => {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, totalWidth, totalHeight);
 
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    if (hasBadge) {
+      ctx.font = '700 12px Inter, system-ui, -apple-system, sans-serif';
+      const pillW = Math.min(totalWidth - 48, ctx.measureText(partBadge).width + 26);
+      const pillX = (totalWidth - pillW) / 2;
+      const pillY = 14;
+      ctx.fillStyle = themeCol;
+      ctx.beginPath();
+      ctx.roundRect(pillX, pillY, pillW, 24, 12);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(partBadge, totalWidth / 2, pillY + 12.5);
+    }
+
     // Header
     ctx.fillStyle = '#1a1a2e';
     ctx.font = '700 20px Inter, system-ui, -apple-system, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(name, totalWidth / 2, 36);
+    ctx.fillText(name, totalWidth / 2, 36 + badgeOffset);
 
     ctx.fillStyle = '#6b6b80';
     ctx.font = '500 14px Inter, system-ui, -apple-system, sans-serif';
-    ctx.fillText(upiId, totalWidth / 2, 62);
+    ctx.fillText(upiId, totalWidth / 2, 62 + badgeOffset);
 
-    const amountStr = currentData.amount && parseFloat(currentData.amount) > 0 
-      ? `Amount: ₹${formatInr(currentData.amount)}` 
-      : 'Amount: Any Amount';
-    ctx.fillStyle = currentData.amount ? '#00965e' : '#4a4a5a';
-    ctx.font = currentData.amount ? '700 17px Inter, system-ui, -apple-system, sans-serif' : '600 15px Inter, system-ui, -apple-system, sans-serif';
-    ctx.fillText(amountStr, totalWidth / 2, 90);
+    const hasAmount = placardData.amount && parseFloat(placardData.amount) > 0;
+    const amountStr = hasAmount ? `Amount: ₹${formatInr(placardData.amount)}` : 'Amount: Any Amount';
+    ctx.fillStyle = hasAmount ? '#00965e' : '#4a4a5a';
+    ctx.font = hasAmount ? '700 17px Inter, system-ui, -apple-system, sans-serif' : '600 15px Inter, system-ui, -apple-system, sans-serif';
+    ctx.fillText(amountStr, totalWidth / 2, 90 + badgeOffset);
 
     if (hasNote) {
       ctx.fillStyle = '#555568';
       ctx.font = '500 13px Inter, system-ui, -apple-system, sans-serif';
-      let noteText = `📝 Note: ${currentData.note.trim()}`;
+      let noteText = `📝 Note: ${placardData.note.trim()}`;
       if (ctx.measureText(noteText).width > totalWidth - 48) {
         while (noteText.length > 0 && ctx.measureText(noteText + '...').width > totalWidth - 48) {
           noteText = noteText.slice(0, -1);
         }
         noteText += '...';
       }
-      ctx.fillText(noteText, totalWidth / 2, 118);
+      ctx.fillText(noteText, totalWidth / 2, 118 + badgeOffset);
     }
 
     ctx.strokeStyle = '#e8e8ee';
@@ -1788,11 +1956,13 @@ document.addEventListener('DOMContentLoaded', () => {
     ctx.lineTo(totalWidth - padding, headerHeight);
     ctx.stroke();
 
-    const qrX = (totalWidth - qrCanvas.width) / 2;
+    const qrDrawW = Math.min(260, qrCanvas.width);
+    const qrDrawH = Math.min(260, qrCanvas.height);
+    const qrX = (totalWidth - qrDrawW) / 2;
     const qrY = headerHeight + 15;
-    ctx.drawImage(qrCanvas, qrX, qrY);
+    ctx.drawImage(qrCanvas, qrX, qrY, qrDrawW, qrDrawH);
 
-    const bottomDivY = qrY + qrCanvas.height + 15;
+    const bottomDivY = qrY + qrDrawH + 15;
     ctx.beginPath();
     ctx.moveTo(padding, bottomDivY);
     ctx.lineTo(totalWidth - padding, bottomDivY);
@@ -1844,6 +2014,510 @@ document.addEventListener('DOMContentLoaded', () => {
     return canvas;
   };
 
+  const getCompositeCanvas = () => {
+    const qrCanvas = qrInner ? qrInner.querySelector('canvas') : null;
+    return buildPlacardCanvas(qrCanvas, currentData);
+  };
+
+  const shareQrCanvasOnWhatsApp = async ({ canvas, qrInstance, filename, title, shareText, fallbackText, buttonEl }) => {
+    try {
+      if (canvas && navigator.canShare && navigator.share) {
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+        if (blob) {
+          const file = new File([blob], filename, { type: 'image/png' });
+          if (navigator.canShare({ files: [file] })) {
+            await navigator.share({ title, text: shareText, files: [file] });
+            return;
+          }
+        }
+      }
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      console.warn('Web Share API fallback:', err);
+    }
+
+    if (canvas) {
+      try {
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+        if (blob) {
+          if (navigator.clipboard && navigator.clipboard.write && window.ClipboardItem) {
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+          }
+          const link = document.createElement('a');
+          link.download = filename;
+          link.href = URL.createObjectURL(blob);
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+        }
+      } catch (err) {
+        console.warn('Clipboard/download fallback error:', err);
+      }
+    } else if (qrInstance) {
+      qrInstance.download({ name: filename.replace(/\.png$/i, ''), extension: 'png' });
+    }
+
+    if (buttonEl) {
+      const btnSpan = buttonEl.querySelector('span');
+      const origText = btnSpan ? btnSpan.textContent : 'Share on WhatsApp';
+      if (btnSpan) btnSpan.textContent = '✓ Image Copied! Paste in WhatsApp';
+      buttonEl.classList.add('success');
+      setTimeout(() => {
+        if (btnSpan) btnSpan.textContent = origText;
+        buttonEl.classList.remove('success');
+      }, 4000);
+    }
+
+    window.open(`https://wa.me/?text=${encodeURIComponent(fallbackText)}`, '_blank');
+  };
+
+  // ============================================
+  // Render Views: Single QR, UPI ID Only & Split Plan
+  // ============================================
+
+  const refreshUpiOnlyPreview = () => {
+    if (!upiOnlyMessagePreview || currentOutputMode !== 'upi-only') return;
+    upiOnlyMessagePreview.textContent = buildUpiOnlyMessage(currentData);
+  };
+
+  const renderUpiOnlyView = (payload, options = {}) => {
+    const {
+      name,
+      upiId,
+      baseAmount = 0,
+      deliveryFee = 0,
+      roundUpEnabled = false,
+      roundUpDelta = 0,
+      amount = '',
+      note = '',
+      items = [],
+      themeColor = '#00B86B',
+      logoDataUri = null
+    } = payload;
+
+    const numericAmount = parseFloat(amount || 0);
+    const hasFixedAmount = Number.isFinite(numericAmount) && numericAmount > 0;
+
+    currentQR = null;
+    currentSplitInstances = [];
+    currentData = {
+      name,
+      upiId,
+      baseAmount,
+      deliveryFee,
+      roundUpEnabled,
+      roundUpDelta,
+      amount: hasFixedAmount ? String(roundToTwo(numericAmount)) : '',
+      note,
+      themeColor: safeThemeColor(themeColor),
+      logoDataUri: safeLogoDataUri(logoDataUri),
+      items: Array.isArray(items) ? items : [],
+      paymentMode: 'upi-only',
+      splitCap: null,
+      splitParts: []
+    };
+
+    if (upiOnlyAutoBadge) {
+      upiOnlyAutoBadge.classList.toggle('hidden', !(numericAmount > UPI_GALLERY_LIMIT));
+    }
+    if (upiOnlyName) upiOnlyName.textContent = name;
+    if (upiOnlyAmount) {
+      upiOnlyAmount.textContent = hasFixedAmount ? `₹${formatInr(numericAmount)}` : 'Any Amount';
+    }
+    if (upiOnlyNote) {
+      if (note && note.trim()) {
+        upiOnlyNote.textContent = `📝 Note: ${note.trim()}`;
+        upiOnlyNote.classList.remove('hidden');
+      } else {
+        upiOnlyNote.textContent = '';
+        upiOnlyNote.classList.add('hidden');
+      }
+    }
+    if (upiOnlyIdValue) upiOnlyIdValue.textContent = upiId;
+    if (copyUpiAmountBtn && copyUpiAmountBtn.parentElement) {
+      copyUpiAmountBtn.parentElement.classList.toggle('hidden', !hasFixedAmount);
+    }
+
+    setActiveOutputView('upi-only');
+    refreshUpiOnlyPreview();
+    finishGenerateFeedback('upi-only', options);
+  };
+
+  const renderSplitPlanView = (payload, options = {}) => {
+    const {
+      name,
+      upiId,
+      baseAmount = 0,
+      deliveryFee = 0,
+      roundUpEnabled = false,
+      roundUpDelta = 0,
+      amount = '',
+      note = '',
+      items = [],
+      themeColor = '#00B86B',
+      logoDataUri = null
+    } = payload;
+
+    const numericAmount = roundToTwo(parseFloat(amount || 0));
+    const cap = normalizeSplitCap(payload.splitCap ?? activeSplitCap);
+    activeSplitCap = cap;
+
+    const parts = Array.isArray(payload.splitParts) && payload.splitParts.length > 0
+      ? payload.splitParts.map((part, idx, arr) => ({
+          ...part,
+          partNumber: part.partNumber || idx + 1,
+          totalParts: part.totalParts || arr.length
+        }))
+      : computeSplitPlan(
+          { baseSubtotal: baseAmount, deliveryFee, roundUpDelta, finalTotal: numericAmount },
+          items,
+          cap
+        );
+
+    currentQR = null;
+    currentSplitInstances = [];
+    currentData = {
+      name,
+      upiId,
+      baseAmount,
+      deliveryFee,
+      roundUpEnabled,
+      roundUpDelta,
+      amount: String(numericAmount),
+      note,
+      themeColor: safeThemeColor(themeColor),
+      logoDataUri: safeLogoDataUri(logoDataUri),
+      items: Array.isArray(items) ? items : [],
+      paymentMode: 'split',
+      splitCap: cap,
+      splitParts: parts
+    };
+
+    if (splitSummaryCapBadge) splitSummaryCapBadge.textContent = `Cap: ₹${formatInr(cap)}`;
+    if (splitSummaryMeta) {
+      splitSummaryMeta.textContent = `Total ₹${formatInr(numericAmount)} split into ${parts.length} payment${parts.length === 1 ? '' : 's'} (every QR ≤ ₹${formatInr(cap)})`;
+    }
+    syncSplitCapButtonsUI();
+
+    if (splitPartsContainer) {
+      splitPartsContainer.innerHTML = '';
+
+      parts.forEach((part) => {
+        const partNote = note && note.trim()
+          ? `Part ${part.partNumber}/${part.totalParts} - ${note.trim()}`
+          : `Part ${part.partNumber}/${part.totalParts}`;
+        const partUpiUrl = buildUpiUrl({ upiId, name, amount: part.amount, note: partNote });
+
+        const itemLines = [];
+        (part.items || []).forEach((it, idx) => {
+          itemLines.push(
+            it.isSplitShare
+              ? `${idx + 1}. ${it.name} — ₹${formatInr(it.shareAmount ?? it.price)}`
+              : `${idx + 1}. ${it.qty}x ${it.name} (@₹${formatInr(it.price)}) = ₹${formatInr(roundToTwo(it.qty * it.price))}`
+          );
+        });
+        if ((part.deliveryFee || 0) > 0) itemLines.push(`🚚 Delivery Fee: +₹${formatInr(part.deliveryFee)}`);
+        if ((part.roundUpDelta || 0) > 0) itemLines.push(`🪙 Round Up: +₹${Number(part.roundUpDelta).toFixed(2)}`);
+
+        const card = document.createElement('article');
+        card.className = 'split-part-card';
+        card.setAttribute('data-part-number', String(part.partNumber));
+        card.innerHTML = `
+          <div class="split-part-header">
+            <span class="split-part-badge">Part ${part.partNumber} of ${part.totalParts}</span>
+            <strong class="split-part-amount">₹${formatInr(part.amount)}</strong>
+          </div>
+          ${itemLines.length > 0 ? `<ul class="split-part-items">${itemLines.map(line => `<li>${escapeHTML(line)}</li>`).join('')}</ul>` : ''}
+          <div class="qr-container split-qr-container">
+            <div class="qr-header">
+              <p class="qr-name-label">${escapeHTML(name)}</p>
+              <p class="qr-upi-label">${escapeHTML(upiId)}</p>
+              <p class="qr-card-amount">Amount: ₹${formatInr(part.amount)}</p>
+              <p class="qr-card-note" style="display:inline-block;">📝 ${escapeHTML(partNote)}</p>
+            </div>
+            <div class="qr-divider"></div>
+            <div class="qr-inner split-qr-mount"></div>
+          </div>
+          <div class="split-part-actions">
+            <button type="button" class="btn-whatsapp btn-split-wa">
+              <span>Share Part ${part.partNumber}/${part.totalParts} on WhatsApp</span>
+            </button>
+            <div class="split-part-secondary-actions">
+              <button type="button" class="btn-download btn-split-dl">
+                <span>Download PNG</span>
+              </button>
+              <div class="copy-action-wrap">
+                <button type="button" class="btn-download btn-copy-secondary btn-split-copy-upi" aria-label="Copy UPI ID for part ${part.partNumber}">
+                  <span class="copy-btn-label">Copy UPI ID</span>
+                </button>
+                <span class="copy-tip" role="status"></span>
+              </div>
+            </div>
+          </div>
+        `;
+
+        const qrMount = card.querySelector('.split-qr-mount');
+        const qrInstance = createStyledQR(partUpiUrl, themeColor, logoDataUri);
+        if (qrMount) qrInstance.append(qrMount);
+
+        const partPlacardData = {
+          name,
+          upiId,
+          amount: String(roundToTwo(part.amount)),
+          note: partNote,
+          themeColor: safeThemeColor(themeColor)
+        };
+        currentSplitInstances.push({ qrInstance, qrMount, part, partPlacardData });
+
+        const waBtn = card.querySelector('.btn-split-wa');
+        if (waBtn) {
+          waBtn.addEventListener('click', async () => {
+            navigator.vibrate?.(25);
+            const qrCanvas = qrMount ? qrMount.querySelector('canvas') : null;
+            const canvas = buildPlacardCanvas(qrCanvas, partPlacardData, {
+              partBadge: `PART ${part.partNumber} OF ${part.totalParts}`
+            });
+            const shareText = buildSplitPartMessage(currentData, part);
+            const fallbackText = `${shareText}\nUPI ID: ${upiId}`;
+            await shareQrCanvasOnWhatsApp({
+              canvas,
+              qrInstance,
+              filename: `PayQR_Part${part.partNumber}of${part.totalParts}_${roundToTwo(part.amount)}.png`,
+              title: `Payment QR — Part ${part.partNumber} of ${part.totalParts}`,
+              shareText,
+              fallbackText,
+              buttonEl: waBtn
+            });
+          });
+        }
+
+        const dlBtn = card.querySelector('.btn-split-dl');
+        if (dlBtn) {
+          dlBtn.addEventListener('click', () => {
+            navigator.vibrate?.(25);
+            const qrCanvas = qrMount ? qrMount.querySelector('canvas') : null;
+            const canvas = buildPlacardCanvas(qrCanvas, partPlacardData, {
+              partBadge: `PART ${part.partNumber} OF ${part.totalParts}`
+            });
+            const fileName = `PayQR_Part${part.partNumber}of${part.totalParts}_${roundToTwo(part.amount)}`;
+            if (canvas) {
+              const link = document.createElement('a');
+              link.download = `${fileName}.png`;
+              link.href = canvas.toDataURL('image/png');
+              link.click();
+            } else {
+              qrInstance.download({ name: fileName, extension: 'png' });
+            }
+            const sp = dlBtn.querySelector('span');
+            if (sp) sp.textContent = '✓ Downloaded!';
+            dlBtn.classList.add('success');
+            setTimeout(() => {
+              if (sp) sp.textContent = 'Download PNG';
+              dlBtn.classList.remove('success');
+            }, 2000);
+          });
+        }
+
+        const copyBtn = card.querySelector('.btn-split-copy-upi');
+        if (copyBtn) {
+          copyBtn.addEventListener('click', () => copyTextWithFeedback(upiId, copyBtn, 'UPI ID copied'));
+        }
+
+        splitPartsContainer.appendChild(card);
+      });
+    }
+
+    setActiveOutputView('split');
+    finishGenerateFeedback('split', options);
+  };
+
+  /** Render payment output card (Single QR, UPI ID Only, or Split Plan) — never exposes customerName. */
+  const renderQRPlacard = (payload, options = {}) => {
+    const mode = normalizePaymentMode(payload.paymentMode, 'qr');
+    if (mode === 'upi-only') {
+      renderUpiOnlyView(payload, options);
+      return;
+    }
+    if (mode === 'split') {
+      renderSplitPlanView(payload, options);
+      return;
+    }
+
+    const {
+      name,
+      upiId,
+      baseAmount = 0,
+      deliveryFee = 0,
+      roundUpEnabled = false,
+      roundUpDelta = 0,
+      amount = '',
+      note = '',
+      items = [],
+      themeColor = '#00B86B',
+      logoDataUri = null
+    } = payload;
+
+    const numericAmount = parseFloat(amount || 0);
+    const hasFixedAmount = Number.isFinite(numericAmount) && numericAmount > 0;
+    const upiUrl = buildUpiUrl({ upiId, name, amount: hasFixedAmount ? numericAmount : 0, note });
+
+    currentSplitInstances = [];
+    currentData = {
+      name,
+      upiId,
+      baseAmount,
+      deliveryFee,
+      roundUpEnabled,
+      roundUpDelta,
+      amount: hasFixedAmount ? String(roundToTwo(numericAmount)) : '',
+      note,
+      upiUrl,
+      themeColor: safeThemeColor(themeColor),
+      logoDataUri: safeLogoDataUri(logoDataUri),
+      items: Array.isArray(items) ? items : [],
+      paymentMode: 'qr',
+      splitCap: null,
+      splitParts: []
+    };
+
+    if (options.showButtonFeedback && generateBtn && generateBtnText) {
+      generateBtn.classList.add('loading');
+      generateBtnText.textContent = 'Generating Placard...';
+    }
+    qrInner.innerHTML = '';
+
+    currentQR = createStyledQR(upiUrl, themeColor, logoDataUri);
+    currentQR.append(qrInner);
+
+    if (qrHighAmountBanner) {
+      qrHighAmountBanner.classList.toggle('hidden', !(hasFixedAmount && numericAmount > UPI_GALLERY_LIMIT));
+    }
+
+    qrNameLabel.textContent = name;
+    qrUpiLabel.textContent = upiId;
+
+    if (hasFixedAmount) {
+      qrCardAmount.textContent = `Amount: ₹${formatInr(numericAmount)}`;
+      qrCardAmount.classList.remove('any-amount');
+    } else {
+      qrCardAmount.textContent = 'Amount: Any Amount';
+      qrCardAmount.classList.add('any-amount');
+    }
+
+    if (note) {
+      qrCardNote.textContent = `📝 Note: ${note}`;
+      qrCardNote.style.display = 'inline-block';
+    } else {
+      qrCardNote.textContent = '';
+      qrCardNote.style.display = 'none';
+    }
+
+    qrAmountText.textContent = hasFixedAmount ? `₹${formatInr(numericAmount)}` : 'Any Amount';
+    qrPayeeText.textContent = `Pay to ${name}`;
+
+    setActiveOutputView('qr');
+    finishGenerateFeedback('qr', options);
+  };
+
+  const generateQR = () => {
+    if (!validate()) return;
+    navigator.vibrate?.(50);
+
+    const activeProf = getActiveProfile() || { themeColor: '#00B86B', label: 'Main' };
+    const name = nameInput.value.trim();
+    const upiId = upiInput.value.trim().toLowerCase();
+    const calc = getBillCalculation();
+    const amount = calc.finalTotal > 0 ? String(calc.finalTotal) : '';
+    const note = noteInput.value.trim();
+    const activeItems = getActiveItems();
+
+    const effectiveMode = getCurrentEffectiveMode(calc);
+    const splitParts = effectiveMode === 'split'
+      ? computeSplitPlan(calc, activeItems, activeSplitCap)
+      : [];
+
+    renderQRPlacard({
+      name,
+      upiId,
+      baseAmount: calc.baseSubtotal,
+      deliveryFee: calc.deliveryFee,
+      roundUpEnabled: calc.roundUpEnabled,
+      roundUpDelta: calc.roundUpDelta,
+      amount,
+      note,
+      items: activeItems,
+      themeColor: activeProf.themeColor || '#00B86B',
+      logoDataUri: activeProf.logoDataUri || null,
+      paymentMode: effectiveMode,
+      splitCap: effectiveMode === 'split' ? activeSplitCap : null,
+      splitParts
+    }, { showButtonFeedback: true, scroll: true });
+
+    // 1. Auto-save input modifications back into active profile if checked
+    if (saveProfileCheck.checked && activeProf.id) {
+      const idx = platformState.profiles.findIndex(p => p.id === activeProf.id);
+      if (idx !== -1) {
+        platformState.profiles[idx].name = name;
+        platformState.profiles[idx].upiId = upiId;
+      }
+    }
+
+    // 2. Automatically learn / override item prices in Smart Catalog
+    if (activeProf && activeItems.length > 0) {
+      if (!activeProf.catalog) activeProf.catalog = {};
+      activeItems.forEach(item => {
+        if (item.name && item.price >= 0) {
+          activeProf.catalog[item.name] = { price: item.price, count: 1 };
+        }
+      });
+      const idx = platformState.profiles.findIndex(p => p.id === activeProf.id);
+      if (idx !== -1) platformState.profiles[idx].catalog = activeProf.catalog;
+    }
+
+    const customerName = customerNameInput ? customerNameInput.value.trim() : '';
+    if (activeProf && customerName) {
+      syncCustomerToProfile(activeProf, customerName);
+    }
+
+    // 3. Assign sequential biller invoice number & log 1 parent transaction to Recent Invoices Ledger
+    const nextSeq = Math.max(
+      1,
+      Number(platformState.nextInvoiceSeq || 1),
+      (platformState.ledger || []).reduce((max, entry) => Math.max(max, parseInvoiceSeq(entry.invoiceNumber)), 0) + 1
+    );
+    platformState.nextInvoiceSeq = nextSeq + 1;
+
+    const invoiceLog = {
+      id: 'inv_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      invoiceNumber: formatInvoiceNumber(nextSeq),
+      status: 'pending',
+      timestamp: Date.now(),
+      profileId: activeProf.id || 'unknown',
+      profileName: activeProf.label || 'Store Checkout',
+      payeeName: name,
+      upiId: upiId,
+      baseAmount: calc.baseSubtotal,
+      deliveryFee: calc.deliveryFee,
+      roundUpEnabled: calc.roundUpEnabled,
+      roundUpDelta: calc.roundUpDelta,
+      amount: calc.finalTotal > 0 ? calc.finalTotal : 0,
+      customerName: customerName,
+      note: note,
+      paymentMode: effectiveMode,
+      splitCap: effectiveMode === 'split' ? activeSplitCap : null,
+      splitParts: effectiveMode === 'split' ? JSON.parse(JSON.stringify(splitParts)) : [],
+      items: JSON.parse(JSON.stringify(activeItems))
+    };
+
+    platformState.ledger.unshift(invoiceLog);
+    activeLedgerEntryId = invoiceLog.id;
+    if (platformState.ledger.length > MAX_LEDGER_ENTRIES) {
+      platformState.ledger.pop();
+    }
+
+    savePlatformState();
+    document.activeElement?.blur();
+  };
+
   const downloadQR = () => {
     if (!currentQR) return;
     navigator.vibrate?.(30);
@@ -1879,6 +2553,7 @@ document.addEventListener('DOMContentLoaded', () => {
     toggleWaInstructions.checked = includeWaInstructionsInit;
     toggleWaInstructions.addEventListener('change', (e) => {
       localStorage.setItem('upi_wa_include_instructions', e.target.checked.toString());
+      refreshUpiOnlyPreview();
       if (navigator.vibrate) navigator.vibrate(5);
     });
   }
@@ -1887,85 +2562,43 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!currentQR) return;
     navigator.vibrate?.(30);
 
-    const { name, upiId, baseAmount, deliveryFee, roundUpDelta, amount, note, items } = currentData;
+    const { name, upiId, amount, note } = currentData;
     const amountText = amount ? `₹${formatInr(amount)}` : 'any amount';
     const noteText = note ? `\n📝 *Note:* ${note.trim()}` : '';
-
-    const hasDelivery = Number(deliveryFee || 0) > 0;
-    const hasRoundUp = Number(roundUpDelta || 0) > 0;
-    const hasAdjustments = hasDelivery || hasRoundUp;
-
-    // Build itemized or adjusted bill summary
-    let itemsBlock = '';
-    if (items && items.length > 0) {
-      const itemLines = items
-        .map((i, idx) => `${idx + 1}. ${i.qty}x ${i.name} (@ ₹${formatInr(i.price)}) = ₹${formatInr(roundToTwo(i.qty * i.price))}`)
-        .join('\n');
-      const adjustmentLines = hasAdjustments
-        ? `\n• Subtotal: ₹${formatInr(baseAmount || 0)}` +
-          (hasDelivery ? `\n• 🚚 Delivery Fee: ₹${formatInr(deliveryFee)}` : '') +
-          (hasRoundUp ? `\n• 🪙 Round Up: +₹${Number(roundUpDelta).toFixed(2)}` : '')
-        : '';
-      itemsBlock = `\n\n📋 *Itemized Bill Summary:*\n${itemLines}${adjustmentLines}` +
-        `\n-----------------------------\n*Grand Total: ₹${formatInr(amount || 0)}*`;
-    } else if (hasAdjustments) {
-      itemsBlock = `\n\n📋 *Bill Summary:*\n• Bill Amount: ₹${formatInr(baseAmount || 0)}` +
-        (hasDelivery ? `\n• 🚚 Delivery Fee: ₹${formatInr(deliveryFee)}` : '') +
-        (hasRoundUp ? `\n• 🪙 Round Up: +₹${Number(roundUpDelta).toFixed(2)}` : '') +
-        `\n-----------------------------\n*Grand Total: ₹${formatInr(amount || 0)}*`;
-    }
-
-    const shouldIncludeInstructions = toggleWaInstructions ? toggleWaInstructions.checked : (localStorage.getItem('upi_wa_include_instructions') !== 'false');
-    const detailedInstructions = `\n\n📲 *How to Pay from This Phone:*\n\n*Method 1: Direct Share (Fastest)* ⚡\n1️⃣ Tap the image above for full screen.\n2️⃣ Tap the three dots (⠇) at the top right.\n3️⃣ Tap 'Share' from the menu.\n4️⃣ Select your preferred UPI app (GPay, PhonePe, Paytm, etc.) to pay!\n\n*Method 2: Scan via Gallery* 🖼️\n1️⃣ Save/download this picture to your Gallery.\n2️⃣ Open your preferred UPI app (GPay / PhonePe / Paytm / BHIM).\n3️⃣ Tap 'Scan QR' on the home screen.\n4️⃣ Tap the 'Gallery' / 'Upload from Photos' icon and select this picture!`;
-    const instructionBlock = shouldIncludeInstructions ? detailedInstructions : '';
+    const itemsBlock = buildItemsBlock(currentData);
+    const instructionBlock = buildQrInstructionsBlock();
 
     const shareText = `💰 Pay ${amountText} to ${name}${noteText}${itemsBlock}${instructionBlock}`;
+    const fallbackMessage = `💰 Pay ${amountText} to ${name}\nUPI ID: ${upiId}${noteText}${itemsBlock}${instructionBlock}`;
     const compositeCanvas = getCompositeCanvas();
 
+    await shareQrCanvasOnWhatsApp({
+      canvas: compositeCanvas,
+      qrInstance: currentQR,
+      filename: `PayQR_${amount || 'any'}.png`,
+      title: 'Payment QR Code',
+      shareText,
+      fallbackText: fallbackMessage,
+      buttonEl: whatsappBtn
+    });
+  };
+
+  const shareUpiOnlyWhatsApp = async () => {
+    if (!currentData.upiId) return;
+    navigator.vibrate?.(25);
+    const message = buildUpiOnlyMessage(currentData);
+
     try {
-      if (compositeCanvas && navigator.canShare && navigator.share) {
-        const blob = await new Promise(resolve => compositeCanvas.toBlob(resolve, 'image/png'));
-        const file = new File([blob], 'payment-qr.png', { type: 'image/png' });
-        if (navigator.canShare({ files: [file] })) {
-          await navigator.share({
-            title: 'Payment QR Code',
-            text: shareText,
-            files: [file]
-          });
-          return;
-        }
+      if (navigator.share) {
+        await navigator.share({ title: `Pay ${currentData.name}`, text: message });
+        return;
       }
     } catch (err) {
       if (err.name === 'AbortError') return;
-      console.warn('Web Share API fallback:', err);
+      console.warn('Text Web Share fallback:', err);
     }
 
-    if (compositeCanvas) {
-      try {
-        const blob = await new Promise(resolve => compositeCanvas.toBlob(resolve, 'image/png'));
-        if (navigator.clipboard && navigator.clipboard.write && window.ClipboardItem) {
-          await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-        }
-        const link = document.createElement('a');
-        link.download = `PayQR_${amount || 'any'}.png`;
-        link.href = URL.createObjectURL(blob);
-        link.click();
-      } catch (err) {
-        console.warn('Clipboard/download fallback error:', err);
-      }
-    }
-
-    const btnSpan = whatsappBtn.querySelector('span');
-    const origText = btnSpan ? btnSpan.textContent : 'Share on WhatsApp';
-    if (btnSpan) btnSpan.textContent = '✓ Image Copied! Just Paste in WhatsApp';
-    whatsappBtn.classList.add('success');
-    setTimeout(() => {
-      if (btnSpan) btnSpan.textContent = origText;
-      whatsappBtn.classList.remove('success');
-    }, 4000);
-
-    const fallbackMessage = `💰 Pay ${amountText} to ${name}\nUPI ID: ${upiId}${noteText}${itemsBlock}${instructionBlock}`;
-    window.open(`https://wa.me/?text=${encodeURIComponent(fallbackMessage)}`, '_blank');
+    window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, '_blank');
   };
 
   // ============================================
@@ -2369,6 +3002,16 @@ document.addEventListener('DOMContentLoaded', () => {
           </form>`
         : '';
 
+      const mode = normalizePaymentMode(item.paymentMode, 'qr');
+      const modeBadgeHtml = mode === 'upi-only'
+        ? `<span class="ledger-mode-badge ledger-mode-badge--upi">UPI ID</span>`
+        : (mode === 'split'
+            ? `<span class="ledger-mode-badge ledger-mode-badge--split">Split ×${(item.splitParts || []).length || '?'}</span>`
+            : '');
+      const viewActionLabel = mode === 'upi-only'
+        ? '💬 View UPI'
+        : (mode === 'split' ? '✂️ View Split' : '📲 View QR');
+
       const li = document.createElement('li');
       li.className = `ledger-item${status === 'void' ? ' ledger-item--void' : ''}`;
       li.setAttribute('data-id', item.id);
@@ -2379,6 +3022,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <span class="lh-time">${escapeHTML(timeFormatted)}</span>
           </div>
           <div class="ledger-header-right">
+            ${modeBadgeHtml}
             <span class="ledger-status-badge ledger-status-badge--${status}">${statusLabel}</span>
             <span class="lh-prof">${escapeHTML(item.profileName || 'General')}</span>
           </div>
@@ -2393,7 +3037,7 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
         ${editPanelHtml}
         <div class="ledger-actions">
-          <button type="button" class="btn-ledger-action btn-ledger-action--primary" data-action="view-qr">📲 View QR</button>
+          <button type="button" class="btn-ledger-action btn-ledger-action--primary" data-action="view-qr">${viewActionLabel}</button>
           <button type="button" class="btn-ledger-action" data-action="duplicate">🔄 Duplicate</button>
           <button type="button" class="btn-ledger-action" data-action="toggle-status">${toggleNextLabel}</button>
           <button type="button" class="btn-ledger-action" data-action="edit">✏️ Edit</button>
@@ -2433,6 +3077,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const matchedProf = platformState.profiles.find(p => p.id === item.profileId) || getActiveProfile() || {};
         const payeeName = item.payeeName || matchedProf.name || nameInput.value.trim() || 'Merchant';
         const payeeUpi = item.upiId || matchedProf.upiId || upiInput.value.trim().toLowerCase();
+        const mode = normalizePaymentMode(item.paymentMode, 'qr');
+        activeLedgerEntryId = item.id;
         renderQRPlacard({
           name: payeeName,
           upiId: payeeUpi,
@@ -2444,11 +3090,19 @@ document.addEventListener('DOMContentLoaded', () => {
           note: item.note || '',
           items: item.items || [],
           themeColor: matchedProf.themeColor || '#00B86B',
-          logoDataUri: matchedProf.logoDataUri || null
+          logoDataUri: matchedProf.logoDataUri || null,
+          paymentMode: mode,
+          splitCap: mode === 'split' ? normalizeSplitCap(item.splitCap) : null,
+          splitParts: mode === 'split' ? (item.splitParts || []) : []
         }, { showButtonFeedback: false, scroll: true });
         closeModal(ledgerModal);
         navigator.vibrate?.(25);
-        showToast(`📲 Loaded ${item.invoiceNumber || 'bill'} QR ready to share!`);
+        const toastMsg = mode === 'upi-only'
+          ? `💬 Loaded ${item.invoiceNumber || 'bill'} UPI payment message!`
+          : (mode === 'split'
+              ? `✂️ Loaded ${item.invoiceNumber || 'bill'} split QR plan!`
+              : `📲 Loaded ${item.invoiceNumber || 'bill'} QR ready to share!`);
+        showToast(toastMsg);
         return;
       }
 
@@ -2480,6 +3134,17 @@ document.addEventListener('DOMContentLoaded', () => {
           localStorage.setItem('payqr_round_up_enabled', toggleRoundUp.checked.toString());
         }
 
+        const restoredMode = normalizePaymentMode(item.paymentMode, 'qr');
+        if (Number(item.amount || 0) > UPI_GALLERY_LIMIT) {
+          highAmountModeOverride = restoredMode;
+          if (restoredMode === 'split' && item.splitCap) {
+            activeSplitCap = normalizeSplitCap(item.splitCap);
+            localStorage.setItem(SPLIT_CAP_KEY, String(activeSplitCap));
+          }
+        } else {
+          highAmountModeOverride = null;
+        }
+
         if (item.items && item.items.length > 0) {
           itemizedRows = item.items.map((i, idx) => ({
             id: Date.now() + idx + Math.floor(Math.random() * 1000),
@@ -2500,7 +3165,7 @@ document.addEventListener('DOMContentLoaded', () => {
         closeModal(ledgerModal);
         window.scrollTo({ top: 0, behavior: 'smooth' });
         navigator.vibrate?.(40);
-        showToast(`🔄 Duplicated ${item.invoiceNumber || 'bill'} — edit or generate QR!`);
+        showToast(`🔄 Duplicated ${item.invoiceNumber || 'bill'} — edit or generate!`);
         return;
       }
 
@@ -2807,7 +3472,8 @@ document.addEventListener('DOMContentLoaded', () => {
       'Base Amount (INR)',
       'Delivery Fee (INR)',
       'Round Up (INR)',
-      'Grand Total (INR)'
+      'Grand Total (INR)',
+      'Payment Mode'
     ];
 
     const rows = logs.map(entry => {
@@ -2817,6 +3483,10 @@ document.addEventListener('DOMContentLoaded', () => {
         ? ''
         : dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false });
       const statusText = normalizeLedgerStatus(entry.status, 'paid').toUpperCase();
+      const mode = normalizePaymentMode(entry.paymentMode, 'qr');
+      const modeText = mode === 'split'
+        ? `SPLIT (${(entry.splitParts || []).length} parts)`
+        : (mode === 'upi-only' ? 'UPI ID ONLY' : 'QR');
       return [
         csvCell(entry.invoiceNumber || ''),
         csvCell(entry.id),
@@ -2832,7 +3502,8 @@ document.addEventListener('DOMContentLoaded', () => {
         roundToTwo(safeAmount(entry.baseAmount, safeAmount(entry.amount))).toFixed(2),
         roundToTwo(safeAmount(entry.deliveryFee, 0)).toFixed(2),
         roundToTwo(safeAmount(entry.roundUpDelta, 0)).toFixed(2),
-        roundToTwo(safeAmount(entry.amount)).toFixed(2)
+        roundToTwo(safeAmount(entry.amount)).toFixed(2),
+        csvCell(modeText)
       ];
     });
 
@@ -2880,6 +3551,24 @@ document.addEventListener('DOMContentLoaded', () => {
   if (whatsappBtn) whatsappBtn.addEventListener('click', shareWhatsApp);
   if (downloadBtn) downloadBtn.addEventListener('click', downloadQR);
 
+  if (upiOnlyWhatsappBtn) upiOnlyWhatsappBtn.addEventListener('click', shareUpiOnlyWhatsApp);
+  if (copyUpiIdBtn) {
+    copyUpiIdBtn.addEventListener('click', () => copyTextWithFeedback(currentData.upiId, copyUpiIdBtn, 'UPI ID copied'));
+  }
+  if (copyUpiAmountBtn) {
+    copyUpiAmountBtn.addEventListener('click', () => {
+      if (currentData.amount) {
+        copyTextWithFeedback(String(roundToTwo(currentData.amount)), copyUpiAmountBtn, 'Amount copied');
+      }
+    });
+  }
+  if (copyUpiMessageBtn) {
+    copyUpiMessageBtn.addEventListener('click', () => copyTextWithFeedback(buildUpiOnlyMessage(currentData), copyUpiMessageBtn, 'Message copied'));
+  }
+  if (copySplitSummaryBtn) {
+    copySplitSummaryBtn.addEventListener('click', () => copyTextWithFeedback(buildSplitSummaryMessage(currentData), copySplitSummaryBtn, 'Summary copied'));
+  }
+
   nameInput.addEventListener('input', () => clearError('nameGroup'));
   upiInput.addEventListener('input', () => {
     clearError('upiGroup');
@@ -2892,7 +3581,7 @@ document.addEventListener('DOMContentLoaded', () => {
     updateBillSummaryUI();
   });
 
-  // ---- Bill Adjustments (Delivery Fee & Round Up) Listeners ----
+  // ---- Bill Adjustments & QR Mode Listeners ----
   const DELIVERY_ENABLED_KEY = 'payqr_delivery_enabled';
   const ROUND_UP_ENABLED_KEY = 'payqr_round_up_enabled';
 
@@ -2928,6 +3617,63 @@ document.addEventListener('DOMContentLoaded', () => {
       if (navigator.vibrate) navigator.vibrate(5);
     });
   }
+
+  if (toggleQrEnabled) {
+    toggleQrEnabled.checked = localStorage.getItem(QR_ENABLED_KEY) !== 'false';
+    toggleQrEnabled.addEventListener('change', (e) => {
+      localStorage.setItem(QR_ENABLED_KEY, e.target.checked.toString());
+      updateBillSummaryUI();
+      navigator.vibrate?.(5);
+    });
+  }
+
+  document.querySelectorAll('.mode-seg-btn[data-high-mode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const targetMode = btn.getAttribute('data-high-mode');
+      if (!['upi-only', 'split', 'qr'].includes(targetMode)) return;
+      highAmountModeOverride = targetMode;
+      updateBillSummaryUI();
+      navigator.vibrate?.(5);
+    });
+  });
+
+  document.querySelectorAll('[data-split-cap]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activeSplitCap = normalizeSplitCap(btn.getAttribute('data-split-cap'));
+      localStorage.setItem(SPLIT_CAP_KEY, String(activeSplitCap));
+      syncSplitCapButtonsUI();
+      updateBillSummaryUI();
+      navigator.vibrate?.(5);
+    });
+  });
+
+  document.querySelectorAll('[data-split-view-cap]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nextCap = normalizeSplitCap(btn.getAttribute('data-split-view-cap'));
+      if (nextCap === activeSplitCap && currentData.splitCap === nextCap) return;
+      activeSplitCap = nextCap;
+      localStorage.setItem(SPLIT_CAP_KEY, String(activeSplitCap));
+      syncSplitCapButtonsUI();
+      updateBillSummaryUI();
+      if (currentOutputMode === 'split' && Number(currentData.amount || 0) > 0) {
+        renderSplitPlanView({
+          ...currentData,
+          splitCap: nextCap,
+          splitParts: [] // Force clean re-split with new cap
+        }, { showButtonFeedback: false, scroll: false });
+        if (activeLedgerEntryId) {
+          const entry = (platformState.ledger || []).find(l => l.id === activeLedgerEntryId);
+          if (entry && entry.paymentMode === 'split') {
+            entry.splitCap = nextCap;
+            entry.splitParts = JSON.parse(JSON.stringify(currentData.splitParts || []));
+            savePlatformState();
+          }
+        }
+        showToast(`✂️ Re-split into ${currentData.splitParts.length} QR parts (≤ ₹${formatInr(nextCap)})`);
+      }
+      navigator.vibrate?.(5);
+    });
+  });
 
   updateBillSummaryUI();
   amountInput.addEventListener('focus', function() {
